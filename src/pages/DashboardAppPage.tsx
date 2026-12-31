@@ -12,6 +12,7 @@ import { CashAndBankingModule, type CashHubTab } from '../components/finance/Cas
 import { InvoicesModule, ReportsModule, type InvoicesTab } from '../components/finance/InvoicesAndReportsModule';
 import { OnlineCatalogModule } from '../components/catalog/OnlineCatalogModule';
 import { PreferencesModule, type PreferencesTabId } from '../components/preferences/PreferencesModule';
+import { TenantSupportModule } from '../components/support/TenantSupportModule';
 import { useAuth } from '../data/authStore';
 
 export default function DashboardAppPage() {
@@ -325,6 +326,11 @@ export default function DashboardAppPage() {
           onNotify={showNotice}
         />
       );
+    }
+
+    // 10.5 SOPORTE Y SUGERENCIAS (CRM CLIENTE AISLADO POR TENANT)
+    if (activeSection === 'sugerencias') {
+      return <TenantSupportModule onNotify={showNotice} />;
     }
 
     // 11. INICIO (Dashboard)

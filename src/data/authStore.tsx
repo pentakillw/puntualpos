@@ -3,6 +3,7 @@ import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { clearOrgCaches, ensureSyncExecutorsRegistered } from '../lib/supabaseSync';
 import { onNetworkReconnect } from '../lib/syncEngine';
+import { verifySuperAdminRole } from '../lib/superAdminApi';
 
 const LEGACY_CACHE_KEYS = [
   'puntualpos_inventory_v1',
@@ -94,6 +95,8 @@ interface AuthContextValue {
   membership: DbOrgMembership | null;
   organizationId: string | null;
   isAuthenticated: boolean;
+  isSuperAdmin: boolean;
+  superAdminChecked: boolean;
   syncStatus: CloudSyncStatus;
   signInWithPassword: (email: string, password: string) => Promise<{ error: string | null }>;
   signUpWithPassword: (params: {
@@ -117,6 +120,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<DbProfile | null>(null);
   const [organization, setOrganization] = useState<DbOrganization | null>(null);
   const [membership, setMembership] = useState<DbOrgMembership | null>(null);
+  const [isSuperAdmin, setIsSuperAdmin] = useState<boolean>(false);
+  const [superAdminChecked, setSuperAdminChecked] = useState<boolean>(!isSupabaseConfigured);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>(
     isSupabaseConfigured ? 'connecting' : 'offline'
   );
@@ -125,8 +130,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loadAccountContext = useCallback(async (userId: string) => {
     if (!supabase) return;
     setSyncStatus('connecting');
+    setSuperAdminChecked(false);
     try {
-      const [{ data: prof }, { data: mems }] = await Promise.all([
+      const [{ data: prof }, { data: mems }, adminCheck] = await Promise.all([
         supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
         supabase
           .from('organization_members')
@@ -134,12 +140,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           .eq('user_id', userId)
           .eq('active', true)
           .order('created_at', { ascending: true }),
+        verifySuperAdminRole(),
       ]);
 
       const typedProf = (prof as DbProfile | null) ?? null;
       const typedMem = ((mems as DbOrgMembership[] | null)?.[0]) ?? null;
+      const verifiedSuperAdmin = adminCheck.isSuperAdmin === true;
+
       setProfile(typedProf);
       setMembership(typedMem);
+      setIsSuperAdmin(verifiedSuperAdmin);
+      setSuperAdminChecked(true);
 
       if (typedMem?.organization_id) {
         const { data: org } = await supabase
@@ -148,8 +159,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           .eq('id', typedMem.organization_id)
           .maybeSingle();
         setOrganization((org as DbOrganization | null) ?? null);
+        if (org?.id) sessionStorage.setItem('puntual_active_org_id', org.id);
         if (org?.name) sessionStorage.setItem('puntual_business_name', org.name);
-      } else if (typedProf?.is_super_admin) {
+      } else if (verifiedSuperAdmin) {
         const { data: org } = await supabase
           .from('organizations')
           .select('*')
@@ -157,8 +169,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           .limit(1)
           .maybeSingle();
         setOrganization((org as DbOrganization | null) ?? null);
+        if (org?.id) sessionStorage.setItem('puntual_active_org_id', org.id);
       } else {
         setOrganization(null);
+        sessionStorage.removeItem('puntual_active_org_id');
       }
 
       if (typedProf) {
@@ -173,6 +187,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearLegacyAndTenantCaches(null);
       setSyncStatus('synced');
     } catch {
+      setIsSuperAdmin(false);
+      setSuperAdminChecked(true);
       setSyncStatus('error');
     }
   }, []);
@@ -194,6 +210,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await loadAccountContext(data.session.user.id);
       } else {
         loadedUserIdRef.current = null;
+        setIsSuperAdmin(false);
+        setSuperAdminChecked(true);
         setSyncStatus('offline');
       }
       if (mounted) setLoading(false);
@@ -213,6 +231,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setProfile(null);
         setMembership(null);
         setOrganization(null);
+        setIsSuperAdmin(false);
+        setSuperAdminChecked(true);
         setSyncStatus('offline');
       }
     });
@@ -330,6 +350,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     sessionStorage.removeItem('puntual_user_email');
     sessionStorage.removeItem('puntual_user_name');
     sessionStorage.removeItem('puntual_business_name');
+    sessionStorage.removeItem('puntual_active_org_id');
     if (supabase) {
       await supabase.auth.signOut();
     }
@@ -337,6 +358,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setProfile(null);
     setMembership(null);
     setOrganization(null);
+    setIsSuperAdmin(false);
+    setSuperAdminChecked(true);
     setSyncStatus('offline');
   };
 
@@ -362,6 +385,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         membership,
         organizationId: organization?.id ?? membership?.organization_id ?? null,
         isAuthenticated: Boolean(session?.user),
+        isSuperAdmin,
+        superAdminChecked,
         syncStatus,
         signInWithPassword,
         signUpWithPassword,

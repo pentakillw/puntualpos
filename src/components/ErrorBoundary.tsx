@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { reportTenantError } from '../lib/superAdminApi';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -22,6 +23,23 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('[PuntualPOS] Error capturado por ErrorBoundary:', error, info.componentStack);
+    try {
+      const tenantId = sessionStorage.getItem('puntual_active_org_id');
+      const userEmail = sessionStorage.getItem('puntual_user_email') || '';
+      if (tenantId) {
+        void reportTenantError({
+          tenantId,
+          userEmail,
+          source: 'error_boundary',
+          severity: 'high',
+          route: window.location.pathname,
+          errorMessage: error?.message || 'Error inesperado en interfaz',
+          stackTrace: [error?.stack, info.componentStack].filter(Boolean).join('\n\n'),
+        });
+      }
+    } catch {
+      // ignore
+    }
   }
 
   handleReload = () => {

@@ -35,6 +35,7 @@ import {
   Search,
   Send,
   Settings,
+  ShieldCheck,
   Sparkles,
   Store,
   Tag,
@@ -175,7 +176,8 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const navigate = useNavigate();
-  const { isAuthenticated, profile, syncStatus, signOut } = useAuth();
+  const { isAuthenticated, isSuperAdmin, superAdminChecked, profile, syncStatus, signOut } = useAuth();
+  const showSystemAdminButton = isAuthenticated && superAdminChecked && isSuperAdmin;
   const {
     general,
     users,
@@ -564,7 +566,7 @@ export function AppShell({
                   : 'Modo local'}
             </span>
             <span className="tabular-nums">
-              {isAuthenticated ? (profile?.is_super_admin ? 'Admin' : 'Nube') : 'Demo'}
+              {isAuthenticated ? (showSystemAdminButton ? 'Admin' : 'Nube') : 'Demo'}
             </span>
           </div>
           {pendingTasksCount > 0 && (
@@ -710,8 +712,22 @@ export function AppShell({
         ))}
       </nav>
 
-      {/* Pie: plan + usuario */}
+      {/* Pie: plan + admin + usuario */}
       <div className="border-t border-white/[0.06] p-3 space-y-2">
+        {showSystemAdminButton && (
+          <Link
+            to="/admin"
+            data-testid="super-admin-nav-btn"
+            title={isCollapsed ? 'Administración del sistema' : undefined}
+            className={`w-full flex items-center gap-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 ring-1 ring-emerald-400/35 text-emerald-300 hover:text-emerald-200 text-xs font-bold transition-colors ${
+              isCollapsed ? 'justify-center p-2' : 'px-3 py-2.5'
+            }`}
+          >
+            <ShieldCheck className="h-4 w-4 shrink-0" />
+            {!isCollapsed && <span className="truncate">Administración del sistema</span>}
+          </Link>
+        )}
+
         {!isCollapsed && (
           <Link
             to="/precios"
@@ -925,6 +941,15 @@ export function AppShell({
                         );
                       })}
                     </div>
+                  )}
+                  {showSystemAdminButton && (
+                    <Link
+                      to="/admin"
+                      onClick={() => setProfileOpen(false)}
+                      className="flex items-center gap-2 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/10"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" /> Administración del sistema
+                    </Link>
                   )}
                   <Link to="/" className="flex items-center gap-2 px-4 py-2 text-xs font-medium hover:bg-white/[0.05] hover:text-white">
                     <Store className="h-3.5 w-3.5 text-carbon-400" /> Ver sitio público

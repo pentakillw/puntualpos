@@ -39,6 +39,8 @@ lerna-debug.log*
 .vite/
 .cache/
 .turbo/
+playwright-report/
+test-results/
 
 # Editor & OS files
 .vscode/*
