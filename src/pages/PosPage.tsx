@@ -760,14 +760,30 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
   };
 
   const clearCartSafely = () => {
-    if (activeTab.items.length === 0) return;
+    const hasAnything =
+      activeTab.items.length > 0 ||
+      Boolean(activeTab.customer) ||
+      activeTab.discountPercent > 0 ||
+      Boolean(activeTab.note);
+    if (!hasAnything) return;
     const cartSummary = {
       itemCount: activeTab.items.length,
       total: round2(total),
+      customer: activeTab.customer?.name ?? null,
     };
     const executeClear = (authorizedByName?: string, reason?: string) => {
-      updateActiveTab((t) => ({ ...t, items: [] }));
-      if (!contained && cashSecurity.logCartClearsAndVoids) {
+      updateActiveTab((t) => ({
+        ...t,
+        items: [],
+        customer: null,
+        discountPercent: 0,
+        note: '',
+      }));
+      setPrescriptionData(null);
+      setRxDoctor('');
+      setRxLicense('');
+      setRxFolio('');
+      if (!contained && cashSecurity.logCartClearsAndVoids && activeTab.items.length > 0) {
         logSecurityEvent({
           branchName: effectiveBranch,
           registerName: activeRegisterName,
@@ -1537,11 +1553,11 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
               </button>
             </div>
 
-            {activeTab.items.length > 0 && (
+            {(activeTab.items.length > 0 || activeTab.customer || activeTab.discountPercent > 0 || activeTab.note) && (
               <button
                 type="button"
                 onClick={clearCartSafely}
-                title="Vaciar carrito"
+                title="Vaciar venta/pedido (productos y cliente)"
                 className="p-1.5 rounded-lg text-carbon-400 hover:bg-rose-50 hover:text-rose-600 transition-colors cursor-pointer"
               >
                 <Trash2 className="h-4 w-4" />
@@ -1572,18 +1588,69 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
           {(activeTab.customer || activeTab.discountPercent > 0 || activeTab.note) && (
             <div className="px-4 py-2 bg-carbon-50 border-b border-carbon-100 flex flex-wrap gap-1.5 shrink-0">
               {activeTab.customer && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold">
-                  {activeTab.customer.name}
+                <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setQuickModal('customer')}
+                    title="Cambiar o editar cliente"
+                    className="hover:underline cursor-pointer"
+                  >
+                    {activeTab.customer.name}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuickModal('customer')}
+                    title="Cambiar cliente"
+                    className="px-1 py-0.5 rounded text-[10px] text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                  >
+                    Cambiar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateActiveTab((t) => ({
+                        ...t,
+                        customer: null,
+                        items: t.items.map((it) => {
+                          if (!it.productId || it.isManual) return it;
+                          const prod = products.find((p) => p.id === it.productId);
+                          if (!prod) return it;
+                          return { ...it, unitPrice: resolveUnitPrice(prod, it.quantity, null) };
+                        }),
+                      }))
+                    }
+                    title="Quitar cliente"
+                    aria-label="Quitar cliente"
+                    className="p-0.5 rounded text-emerald-700 hover:bg-rose-100 hover:text-rose-700 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
                 </span>
               )}
               {activeTab.discountPercent > 0 && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
+                <span className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
                   -{activeTab.discountPercent}% desc.
+                  <button
+                    type="button"
+                    onClick={() => updateActiveTab((t) => ({ ...t, discountPercent: 0 }))}
+                    title="Quitar descuento"
+                    className="p-0.5 rounded hover:bg-amber-200/70 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
                 </span>
               )}
               {activeTab.note && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-carbon-200/70 text-carbon-700 text-[11px] font-medium truncate max-w-[180px]">
-                  Nota: {activeTab.note}
+                <span className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-md bg-carbon-200/70 text-carbon-700 text-[11px] font-medium max-w-[210px]">
+                  <span className="truncate">Nota: {activeTab.note}</span>
+                  <button
+                    type="button"
+                    onClick={() => updateActiveTab((t) => ({ ...t, note: '' }))}
+                    title="Quitar nota"
+                    className="p-0.5 rounded hover:bg-carbon-300/70 cursor-pointer shrink-0"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
                 </span>
               )}
             </div>
