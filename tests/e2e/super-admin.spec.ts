@@ -465,7 +465,7 @@ test.describe('Super-Admin & CRM de Soporte — Seguridad, Aislamiento y Flujo C
 
     // 4. CRM de soporte: responder solicitud con feedback visible al cliente
     await page.getByTestId('admin-tab-tickets').click();
-    await expect(page.getByText('Error al timbrar CFDI 4.0 con RESICO')).toBeVisible();
+    await expect(page.getByText('Error al timbrar CFDI 4.0 con RESICO').first()).toBeVisible();
     await page.getByTestId('admin-ticket-reply-input').fill('Listo Carlos, habilitamos tu régimen 626 en staging.');
     await page.getByTestId('admin-ticket-reply-submit').click();
     await expect(page.getByText('Listo Carlos, habilitamos tu régimen 626 en staging.')).toBeVisible();

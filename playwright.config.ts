@@ -26,9 +26,11 @@ export default defineConfig({
   webServer: isExternalTarget
     ? undefined
     : {
-        command: 'pnpm exec vite --host 127.0.0.1 --port 4179 --strictPort',
+        command: 'node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4179 --strictPort',
         url: baseURL,
         reuseExistingServer: !process.env.CI,
+        stdout: 'ignore',
+        stderr: 'ignore',
         timeout: 60_000,
         env: {
           ...process.env,
