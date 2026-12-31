@@ -36,7 +36,16 @@ import { PosCheckoutModal, type PosCompletedSaleSummary } from '../components/po
 import { PosQuickModals, type QuickModalKind } from '../components/pos/PosQuickModals';
 import { PosPinLockOverlay, SupervisorPinModal } from '../components/pos/PosSecurityModals';
 import { QuickCreateProductModal } from '../components/inventory/ProductsModule';
-import { getProductPublicPrice, getProductTotalStock, round2, useInventory, type BranchName } from '../data/inventoryStore';
+import {
+  computeTaxBreakdown,
+  getIepsRate,
+  getIvaRate,
+  getProductAvailableStock,
+  getProductPublicPrice,
+  round2,
+  useInventory,
+  type BranchName,
+} from '../data/inventoryStore';
 import { industryPosCatalog } from '../data/industryPosCatalog';
 import { getCustomerFullName, useBusiness } from '../data/businessStore';
 import { usePreferences } from '../data/preferencesStore';
@@ -137,7 +146,7 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
         unit: p.unit || 'uds',
         image: p.imageUrl,
         price: getProductPublicPrice(p),
-        stock: p.trackStock && p.type !== 'servicio' ? getProductTotalStock(p, effectiveBranch) : 999,
+        stock: getProductAvailableStock(p, effectiveBranch, inventoryProducts),
         accent: p.accent || 'bg-emerald-600',
       }));
   }, [inventoryProducts, effectiveBranch]);
@@ -453,11 +462,62 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
     await executeOpenShift();
   };
 
+  const [variantPickerProduct, setVariantPickerProduct] = useState<PosProduct | null>(null);
+  const [variantSelections, setVariantSelections] = useState<Record<string, string>>({});
+  const [prescriptionModalOpen, setPrescriptionModalOpen] = useState(false);
+  const [prescriptionData, setPrescriptionData] = useState<{
+    doctorName: string;
+    licenseNumber: string;
+    folio: string;
+  } | null>(null);
+  const [rxDoctor, setRxDoctor] = useState('');
+  const [rxLicense, setRxLicense] = useState('');
+  const [rxFolio, setRxFolio] = useState('');
+
+  // Escuchar alertas de sobreventa offline al reconectar el Outbox
+  useEffect(() => {
+    const onStockWarning = (e: Event) => {
+      const detail = (e as CustomEvent<{ warnings?: { product: string; available: number; requested: number }[] }>).detail;
+      const list = detail?.warnings ?? [];
+      if (list.length > 0) {
+        const msg = list.map((w) => `${w.product} (disp: ${w.available}, vendido: ${w.requested})`).join(', ');
+        setToast(`⚠️ Sobreventa detectada al sincronizar: ${msg}`);
+      }
+    };
+    window.addEventListener('puntualpos:stock-warning', onStockWarning);
+    return () => window.removeEventListener('puntualpos:stock-warning', onStockWarning);
+  }, []);
+
   const openCheckoutSafely = () => {
     if (activeTab.items.length === 0) return;
     if (!contained && cashSecurity.requireOpenShiftToSell && !activeShift) {
       setToast(`Debes aperturar el turno de ${activeRegisterName} antes de cobrar.`);
       setOpenShiftModal(true);
+      return;
+    }
+    // Revalidar stock del carrito contra la sucursal activa (protege tras cambio de sucursal)
+    const canSellWithoutStock = salesConfig.allowOutOfStockSales || productPrefs.allowNegativeStock;
+    if (!canSellWithoutStock) {
+      const qtyByProduct = new Map<string, number>();
+      for (const it of activeTab.items) {
+        if (!it.productId) continue;
+        qtyByProduct.set(it.productId, (qtyByProduct.get(it.productId) ?? 0) + it.quantity);
+      }
+      for (const [pid, reqQty] of qtyByProduct.entries()) {
+        const prod = products.find((p) => p.id === pid);
+        if (prod && prod.stock < reqQty) {
+          setToast(`Stock insuficiente en ${effectiveBranch} para "${prod.name}" (disponible: ${prod.stock}, en ticket: ${reqQty}).`);
+          return;
+        }
+      }
+    }
+    // Validar Receta Médica obligatoria si algún producto del carrito la requiere
+    const needsRx = activeTab.items.some((it) => {
+      if (!it.productId) return false;
+      return inventoryProducts.find((p) => p.id === it.productId)?.requiresPrescription === true;
+    });
+    if (needsRx && !prescriptionData) {
+      setPrescriptionModalOpen(true);
       return;
     }
     setToast(null);
@@ -548,9 +608,10 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
     });
   }, [products, query, selectedCategory]);
 
-  const resolveUnitPrice = (prod: PosProduct, qty: number): number => {
-    const cust = activeTab.customer
-      ? businessCustomers.find((c) => c.id === activeTab.customer?.id)
+  const resolveUnitPrice = (prod: PosProduct, qty: number, customerOverride?: PosCustomer | null): number => {
+    const targetCust = customerOverride !== undefined ? customerOverride : activeTab.customer;
+    const cust = targetCust
+      ? businessCustomers.find((c) => c.id === targetCust.id)
       : undefined;
     const listName = cust?.priceList || activeBranchObj?.defaultPriceList || 'Público';
     const invProd = inventoryProducts.find((p) => p.id === prod.id || p.sku === prod.sku);
@@ -569,25 +630,29 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
     return prod.price;
   };
 
-  const addProductToCart = (prod: PosProduct) => {
-    const existingQty = activeTab.items.find((i) => i.productId === prod.id)?.quantity ?? 0;
+  const commitAddProductToCart = (prod: PosProduct, variantLabel?: string) => {
+    const itemDisplayName = variantLabel ? `${prod.name} (${variantLabel})` : prod.name;
+    const totalProductQty = activeTab.items
+      .filter((i) => i.productId === prod.id)
+      .reduce((acc, i) => acc + i.quantity, 0);
     const canSellWithoutStock = salesConfig.allowOutOfStockSales || productPrefs.allowNegativeStock;
-    if (!canSellWithoutStock && prod.stock <= existingQty) {
+    if (!canSellWithoutStock && prod.stock <= totalProductQty) {
       setToast(`Sin stock suficiente de "${prod.name}". Activa "Ventas sin Stock" o "Stock Negativo" en Preferencias si deseas permitirlo.`);
       return;
     }
-    const nextQty = existingQty + 1;
-    if (productPrefs.alertNegativeStock && prod.stock - nextQty < 0) {
-      setToast(`Aviso: "${prod.name}" quedará con stock negativo (${prod.stock - nextQty}).`);
+    const existingLine = activeTab.items.find((i) => i.productId === prod.id && i.name === itemDisplayName);
+    const nextLineQty = (existingLine?.quantity ?? 0) + 1;
+    if (productPrefs.alertNegativeStock && prod.stock - (totalProductQty + 1) < 0) {
+      setToast(`Aviso: "${prod.name}" quedará con stock negativo (${prod.stock - (totalProductQty + 1)}).`);
     }
-    const resolvedPrice = resolveUnitPrice(prod, nextQty);
+    const resolvedPrice = resolveUnitPrice(prod, nextLineQty);
     updateActiveTab((tab) => {
-      const existing = tab.items.find((i) => i.productId === prod.id);
+      const existing = tab.items.find((i) => i.productId === prod.id && i.name === itemDisplayName);
       if (existing) {
         return {
           ...tab,
           items: tab.items.map((i) =>
-            i.productId === prod.id ? { ...i, quantity: nextQty, unitPrice: resolvedPrice } : i
+            i.id === existing.id ? { ...i, quantity: nextLineQty, unitPrice: resolvedPrice } : i
           ),
         };
       }
@@ -598,7 +663,7 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
           {
             id: `item-${Date.now()}-${Math.random()}`,
             productId: prod.id,
-            name: prod.name,
+            name: itemDisplayName,
             sku: prod.sku,
             image: prod.image,
             unitPrice: resolvedPrice,
@@ -607,6 +672,20 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
         ],
       };
     });
+  };
+
+  const addProductToCart = (prod: PosProduct) => {
+    const invProd = inventoryProducts.find((p) => p.id === prod.id);
+    if (invProd?.variants && invProd.variants.length > 0 && invProd.variants.some((v) => v.values.length > 0)) {
+      const defaults: Record<string, string> = {};
+      invProd.variants.forEach((v) => {
+        if (v.values[0]) defaults[v.attribute] = v.values[0];
+      });
+      setVariantSelections(defaults);
+      setVariantPickerProduct(prod);
+      return;
+    }
+    commitAddProductToCart(prod);
   };
 
   const updateItemQty = (itemId: string, delta: number) => {
@@ -853,12 +932,23 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
     const nowIso = new Date().toISOString();
     const saleItems = activeTab.items.map((it) => {
       const invProd = it.productId ? inventoryProducts.find((p) => p.id === it.productId) : undefined;
+      const lineTotal = round2(it.unitPrice * it.quantity);
+      const taxInfo =
+        invProd && invProd.chargeTaxes
+          ? computeTaxBreakdown(lineTotal, true, invProd.iva, invProd.ieps)
+          : null;
+      const variantMatch = it.name.match(/\(([^)]+)\)$/);
       return {
         productId: it.productId || it.id,
         productName: it.name,
+        variantLabel: variantMatch ? variantMatch[1] : undefined,
         quantity: it.quantity,
         unitPrice: it.unitPrice,
         unitCost: invProd ? invProd.cost : round2(it.unitPrice * 0.58),
+        taxAmount: taxInfo ? round2(taxInfo.ivaAmount + taxInfo.iepsAmount) : 0,
+        ivaRate: invProd && invProd.chargeTaxes ? getIvaRate(invProd.iva) : 0,
+        iepsRate: invProd && invProd.chargeTaxes ? getIepsRate(invProd.ieps) : 0,
+        satKey: invProd?.satKey,
       };
     });
 
@@ -909,8 +999,12 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
           total: round2(total),
           paidAmount,
           payments: salePayments,
+          prescriptionData: prescriptionData ?? undefined,
           notes: [
             activeTab.note,
+            prescriptionData
+              ? `Receta: Dr. ${prescriptionData.doctorName} · Céd. ${prescriptionData.licenseNumber} · Folio ${prescriptionData.folio}`
+              : '',
             appliedPromoTitles.length > 0 ? `Promos: ${appliedPromoTitles.join(', ')}` : '',
             summary.isOrder
               ? `Pedido (${summary.deliveryMethod === 'retiro' ? 'Retiro en Tienda' : 'Envío a Domicilio'}${
@@ -926,6 +1020,10 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
       saleNumber = created.number;
       saleId = created.id;
       setLastCompletedSaleId(created.id);
+      setPrescriptionData(null);
+      setRxDoctor('');
+      setRxLicense('');
+      setRxFolio('');
 
       // Actualización optimista local del stock (en nube el RPC atómico ya descuenta con FOR UPDATE y Kits)
       if (summary.deliveryStatus === 'entregada') {
@@ -1178,9 +1276,18 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && filteredProducts.length > 0) {
-                      addProductToCart(filteredProducts[0]);
-                      setQuery('');
+                    if (e.key === 'Enter' && query.trim()) {
+                      const qExact = query.trim().toLowerCase();
+                      const exactMatch = products.find(
+                        (p) =>
+                          (p.barcode && p.barcode.trim().toLowerCase() === qExact) ||
+                          (p.sku && p.sku.trim().toLowerCase() === qExact)
+                      );
+                      const chosen = exactMatch ?? filteredProducts[0];
+                      if (chosen) {
+                        addProductToCart(chosen);
+                        setQuery('');
+                      }
                     }
                   }}
                   placeholder={
@@ -1662,7 +1769,18 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
                 ],
               }))
             }
-            onSelectCustomer={(customer) => updateActiveTab((t) => ({ ...t, customer }))}
+            onSelectCustomer={(customer) =>
+              updateActiveTab((t) => ({
+                ...t,
+                customer,
+                items: t.items.map((it) => {
+                  if (!it.productId || it.isManual) return it;
+                  const prod = products.find((p) => p.id === it.productId);
+                  if (!prod) return it;
+                  return { ...it, unitPrice: resolveUnitPrice(prod, it.quantity, customer) };
+                }),
+              }))
+            }
             onCreateCustomer={(payload) => {
               const parts = payload.name.trim().split(/\s+/);
               const firstName = parts[0] || payload.name.trim();
@@ -1708,7 +1826,7 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
             unit: invProd.unit || 'uds',
             image: invProd.imageUrl,
             price: getProductPublicPrice(invProd),
-            stock: invProd.trackStock && invProd.type !== 'servicio' ? getProductTotalStock(invProd, effectiveBranch) : 999,
+            stock: getProductAvailableStock(invProd, effectiveBranch, inventoryProducts),
             accent: invProd.accent || 'bg-emerald-600',
           };
           addProductToCart(created);
@@ -1866,6 +1984,162 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
           req.onApprove(info);
         }}
       />
+
+      {/* Modal Selector de Variantes en POS */}
+      {variantPickerProduct && (() => {
+        const invProd = inventoryProducts.find((p) => p.id === variantPickerProduct.id);
+        const prodVariants = (invProd?.variants ?? []).filter((v) => v.values.length > 0);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-display text-base font-bold text-carbon-950">Selecciona variante</h3>
+                  <p className="text-xs text-carbon-500">{variantPickerProduct.name}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setVariantPickerProduct(null)}
+                  className="p-1.5 rounded-lg text-carbon-400 hover:text-carbon-700 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="space-y-3">
+                {prodVariants.map((v) => (
+                  <div key={v.id} className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-carbon-700">{v.attribute}</label>
+                    <div className="flex flex-wrap gap-2">
+                      {v.values.map((val) => {
+                        const selected = variantSelections[v.attribute] === val;
+                        return (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => setVariantSelections((prev) => ({ ...prev, [v.attribute]: val }))}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                              selected
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white text-carbon-700 border-carbon-200 hover:border-emerald-400'
+                            }`}
+                          >
+                            {val}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setVariantPickerProduct(null)}
+                  className="px-4 py-2 rounded-xl border border-carbon-200 text-xs font-semibold text-carbon-700 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const label = prodVariants
+                      .map((v) => variantSelections[v.attribute] || v.values[0])
+                      .filter(Boolean)
+                      .join(' / ');
+                    commitAddProductToCart(variantPickerProduct, label);
+                    setVariantPickerProduct(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  Agregar al ticket
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Modal de Captura Obligatoria de Receta Médica */}
+      {prescriptionModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-base font-bold text-carbon-950">Receta Médica Requerida</h3>
+                <p className="text-xs text-carbon-500">
+                  Este ticket contiene productos controlados que requieren receta médica.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrescriptionModalOpen(false)}
+                className="p-1.5 rounded-lg text-carbon-400 hover:text-carbon-700 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-carbon-700 mb-1">Nombre del médico *</label>
+                <input
+                  type="text"
+                  value={rxDoctor}
+                  onChange={(e) => setRxDoctor(e.target.value)}
+                  placeholder="Ej. Dra. Laura Martínez"
+                  className="w-full rounded-xl border border-carbon-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-carbon-700 mb-1">Cédula profesional *</label>
+                  <input
+                    type="text"
+                    value={rxLicense}
+                    onChange={(e) => setRxLicense(e.target.value)}
+                    placeholder="Ej. 8492014"
+                    className="w-full rounded-xl border border-carbon-200 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-carbon-700 mb-1">Folio de receta *</label>
+                  <input
+                    type="text"
+                    value={rxFolio}
+                    onChange={(e) => setRxFolio(e.target.value)}
+                    placeholder="Ej. RX-00412"
+                    className="w-full rounded-xl border border-carbon-200 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPrescriptionModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-carbon-200 text-xs font-semibold text-carbon-700 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={!rxDoctor.trim() || !rxLicense.trim() || !rxFolio.trim()}
+                onClick={() => {
+                  setPrescriptionData({
+                    doctorName: rxDoctor.trim(),
+                    licenseNumber: rxLicense.trim(),
+                    folio: rxFolio.trim(),
+                  });
+                  setPrescriptionModalOpen(false);
+                  setCheckoutOpen(true);
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
+              >
+                Validar y continuar al cobro
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

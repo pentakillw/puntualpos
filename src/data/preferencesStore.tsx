@@ -627,6 +627,9 @@ export interface ProductPreferences {
   showManufacturingSection: boolean;
   defaultManufacturingBranch: string;
   allowOutOfStockInputs: boolean;
+  defaultChargeTaxes?: boolean;
+  defaultIva?: '16' | '8' | '0' | 'none' | 'exempt';
+  defaultIeps?: 'none' | '8' | '26.5' | '30' | '53';
   categoryMeta: Record<string, CategoryMeta>;
 }
 

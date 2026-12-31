@@ -183,10 +183,28 @@ export interface PriceListEntry {
   price: number; // incluye impuestos
 }
 
+export interface ProductVariantOptionDetail {
+  sku?: string;
+  barcode?: string;
+  price?: number;
+  stock?: number;
+}
+
 export interface ProductVariant {
   id: string;
   attribute: string; // ej. Talla, Color
   values: string[];
+  optionDetails?: Record<string, ProductVariantOptionDetail>;
+}
+
+export interface ProductLot {
+  id: string;
+  lotNumber: string;
+  expiresAt?: string; // YYYY-MM-DD
+  quantity: number;
+  branch: BranchName;
+  cost?: number;
+  notes?: string;
 }
 
 export interface RecipeItem {
@@ -203,6 +221,7 @@ export interface InventoryProduct {
   category: string;
   brand: string;
   unit: string;
+  unitSatKey?: string;
   location?: string; // Sector o estante
   description?: string;
   accent: string;
@@ -222,6 +241,7 @@ export interface InventoryProduct {
   satKey?: string;
   stockByBranch: BranchStock[];
   variants?: ProductVariant[];
+  lots?: ProductLot[];
   manufacturingRecipe?: RecipeItem[];
   kitItems?: RecipeItem[];
   kitBillingMode?: 'separate' | 'single';
@@ -511,6 +531,30 @@ export function getProductReservedStock(p: InventoryProduct, branchFilter?: Bran
   return p.stockByBranch.reduce((acc, b) => acc + b.reserved, 0);
 }
 
+export function getProductAvailableStock(
+  p: InventoryProduct,
+  branchFilter?: BranchName | 'all',
+  allProducts?: InventoryProduct[]
+): number {
+  if (p.type === 'servicio') return 999;
+  if (p.type === 'kit') {
+    if (!p.kitItems || p.kitItems.length === 0 || !allProducts) return 999;
+    let minAvailable = Infinity;
+    for (const ki of p.kitItems) {
+      const comp = allProducts.find((c) => c.id === ki.productId);
+      if (!comp || !comp.trackStock || comp.type === 'servicio') continue;
+      const compAvail = getProductAvailableStock(comp, branchFilter);
+      const maxKits = Math.floor(Math.max(0, compAvail) / Math.max(0.001, ki.quantity));
+      minAvailable = Math.min(minAvailable, maxKits);
+    }
+    return Number.isFinite(minAvailable) ? minAvailable : 999;
+  }
+  if (!p.trackStock) return 999;
+  const total = getProductTotalStock(p, branchFilter);
+  const reserved = getProductReservedStock(p, branchFilter);
+  return Math.max(0, round2(total - reserved));
+}
+
 export function getProductMinStock(p: InventoryProduct, branchFilter?: BranchName | 'all'): number {
   if (branchFilter && branchFilter !== 'all') {
     return p.stockByBranch.find((b) => b.branch === branchFilter)?.minStock ?? 0;
@@ -522,10 +566,25 @@ export function getProductPublicPrice(p: InventoryProduct): number {
   return p.priceLists[0]?.price ?? 0;
 }
 
-export function computeMarginAndProfit(price: number, cost: number) {
-  const profit = round2(price - cost);
+export function computeMarginAndProfit(
+  price: number,
+  cost: number,
+  taxOpts?: {
+    costIncludesTax?: boolean;
+    chargeTaxes?: boolean;
+    iva?: IvaOptionValue;
+    ieps?: IepsOptionValue;
+  }
+) {
+  let effectiveCost = cost;
+  if (taxOpts && taxOpts.costIncludesTax === false && taxOpts.chargeTaxes !== false) {
+    const ivaRate = getIvaRate(taxOpts.iva ?? '16');
+    const iepsRate = getIepsRate(taxOpts.ieps ?? 'none');
+    effectiveCost = round2(cost * (1 + iepsRate) * (1 + ivaRate));
+  }
+  const profit = round2(price - effectiveCost);
   const margin = price > 0 ? Math.round((profit / price) * 100) : 0;
-  return { profit, margin };
+  return { profit, margin, effectiveCost };
 }
 
 export function downloadCsv(filename: string, headers: string[], rows: (string | number)[][]) {

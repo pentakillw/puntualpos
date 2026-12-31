@@ -196,34 +196,74 @@ Deno.serve(async (req) => {
       );
     }
 
-    // 2. Modo PAC Real (Facturapi CFDI 4.0)
+    // 2. Modo PAC Real (Facturapi CFDI 4.0) usando clave SAT e impuestos reales por partida/producto
     const { data: saleItems } =
       Array.isArray(saleIds) && saleIds.length > 0
-        ? await adminClient.from('sale_items').select('product_name, quantity, unit_price').in('sale_id', saleIds)
+        ? await adminClient
+            .from('sale_items')
+            .select('product_id, product_name, quantity, unit_price, sat_key, iva_rate, ieps_rate, products(sat_key, charge_taxes, iva, ieps, unit_sat_key)')
+            .in('sale_id', saleIds)
         : { data: [] };
 
     const { data: customerRow } = customerId
       ? await adminClient.from('customers').select('billing, email').eq('id', customerId).maybeSingle()
       : { data: null };
 
+    const parseSatKey = (raw: unknown): string => {
+      const match = String(raw || '').match(/\d{8}/);
+      return match ? match[0] : '01010101';
+    };
+
     const billing = (customerRow?.billing ?? {}) as Record<string, string>;
     const pacItems =
       saleItems && saleItems.length > 0
-        ? saleItems.map((it) => ({
-            quantity: Number(it.quantity) || 1,
-            product: {
-              description: it.product_name || 'Producto',
-              product_key: '01010101',
-              price: Number(it.unit_price) || 0,
-              tax_included: true,
-            },
-          }))
+        ? saleItems.map((it: Record<string, unknown>) => {
+            const prod = (Array.isArray(it.products) ? it.products[0] : it.products) as Record<string, unknown> | null;
+            const chargeTaxes = prod ? prod.charge_taxes !== false : true;
+            const ivaRaw = it.iva_rate != null && Number(it.iva_rate) > 0
+              ? Number(it.iva_rate)
+              : prod?.iva === '8'
+                ? 0.08
+                : prod?.iva === '0' || prod?.iva === 'exento'
+                  ? 0
+                  : 0.16;
+            const iepsRaw = it.ieps_rate != null && Number(it.ieps_rate) > 0
+              ? Number(it.ieps_rate)
+              : prod?.ieps && prod.ieps !== 'none'
+                ? Number(prod.ieps) / 100
+                : 0;
+
+            const taxes: Array<Record<string, unknown>> = [];
+            if (chargeTaxes) {
+              if (prod?.iva === 'exento') {
+                taxes.push({ type: 'IVA', factor: 'Exento' });
+              } else {
+                taxes.push({ type: 'IVA', rate: ivaRaw });
+              }
+              if (iepsRaw > 0) {
+                taxes.push({ type: 'IEPS', rate: iepsRaw });
+              }
+            }
+
+            return {
+              quantity: Number(it.quantity) || 1,
+              product: {
+                description: String(it.product_name || 'Producto'),
+                product_key: parseSatKey(it.sat_key || prod?.sat_key),
+                unit_key: String(prod?.unit_sat_key || 'H87'),
+                price: Number(it.unit_price) || 0,
+                tax_included: true,
+                ...(taxes.length > 0 ? { taxes } : {}),
+              },
+            };
+          })
         : [
             {
               quantity: 1,
               product: {
                 description: type === 'Global' ? `Factura Global ${periodLabel || ''}`.trim() : 'Venta de mercancía',
                 product_key: '01010101',
+                unit_key: 'H87',
                 price: Number(total) || 0,
                 tax_included: true,
               },

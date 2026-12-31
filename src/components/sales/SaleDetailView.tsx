@@ -568,7 +568,7 @@ export function SaleDetailView({
                             `Entrega de Pedido #${sale.number}`,
                             'deduct',
                             actorLabel,
-                            false,
+                            Boolean(organizationId),
                             productPrefs.allowNegativeStock
                           );
                           onNotify(`Productos del Pedido #${sale.number} entregados y descontados de inventario.`);
@@ -588,7 +588,7 @@ export function SaleDetailView({
                             `Reversión entrega Venta #${sale.number}`,
                             'restore',
                             actorLabel,
-                            false,
+                            Boolean(organizationId),
                             productPrefs.allowNegativeStock
                           );
                           onNotify(`Venta #${sale.number} marcada como No Entregada y stock reintegrado.`);

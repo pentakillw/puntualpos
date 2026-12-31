@@ -43,6 +43,7 @@ import {
   type SaleItem,
 } from '../../data/businessStore';
 import { posSellers } from '../../data/posData';
+import { useAuth } from '../../data/authStore';
 import { usePreferences, useTenantBranches } from '../../data/preferencesStore';
 import { ConfirmModal, ProductAvatar, ProductSearchDropdown, ResponsiveModal } from '../inventory/ui';
 import { CustomerFormModal } from './CustomerFormModal';
@@ -69,6 +70,7 @@ function SalesListSection({
   onOpenPos: (mode: 'venta' | 'pedido') => void;
   onOpenInvoiceForSale: (saleId: string) => void;
 }) {
+  const { organizationId } = useAuth();
   const { sales, markSaleDelivered, hasMoreSales, loadingMoreSales, loadMoreSales } = useBusiness();
   const { branchList } = useTenantBranches();
   const { applySaleStockMovement } = useInventory();
@@ -341,7 +343,7 @@ function SalesListSection({
                               `Entrega de Pedido #${s.number}`,
                               'deduct',
                               actorLabel,
-                              false,
+                              Boolean(organizationId),
                               productPrefs.allowNegativeStock
                             );
                             onNotify(`Pedido #${s.number} marcado como entregado y descontado de inventario.`);
@@ -430,6 +432,7 @@ function QuotesSection({
   const [query, setQuery] = useState('');
 
   // Create form state
+  const { organizationId: quoteOrgId } = useAuth();
   const { branchList, defaultBranch } = useTenantBranches();
   const [branch, setBranch] = useState<BranchName>(defaultBranch);
   const [customerId, setCustomerId] = useState(initialCreateForCustomerId || '');
@@ -803,7 +806,9 @@ function QuotesSection({
                       sale.items.map((it) => ({ productId: it.productId, quantity: it.quantity })),
                       sale.branch,
                       `Venta #${sale.number} (desde Cotización #${selected.number})`,
-                      'deduct'
+                      'deduct',
+                      CURRENT_USER,
+                      Boolean(quoteOrgId)
                     );
                     onNotify(`¡Cotización #${selected.number} convertida en Venta #${sale.number} y descontada de stock!`);
                   }

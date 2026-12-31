@@ -81,7 +81,7 @@ export function QuickCreateProductModal({
   onCreated?: (product: InventoryProduct) => void;
 }) {
   const { products, addProduct, addCategory, categories } = useInventory();
-  const { productPrefs, updateDevices } = usePreferences();
+  const { productPrefs, priceListsPrefs, updateDevices } = usePreferences();
   const { branchList } = useTenantBranches();
   const [type, setType] = useState<'producto' | 'servicio'>(initialType);
   const [name, setName] = useState('');
@@ -122,9 +122,17 @@ export function QuickCreateProductModal({
     }
   }, [open, initialType]);
 
-  const numPrice = Number(price) || 0;
-  const numCost = Number(cost) || 0;
-  const { margin, profit } = computeMarginAndProfit(numPrice, numCost);
+  const numPrice = Math.max(0, Number(price) || 0);
+  const numCost = Math.max(0, Number(cost) || 0);
+  const defaultChargeTaxes = productPrefs.defaultChargeTaxes ?? true;
+  const defaultIva = productPrefs.defaultIva ?? '16';
+  const defaultIeps = productPrefs.defaultIeps ?? 'none';
+  const { margin, profit } = computeMarginAndProfit(numPrice, numCost, {
+    costIncludesTax,
+    chargeTaxes: defaultChargeTaxes,
+    iva: defaultIva,
+    ieps: defaultIeps,
+  });
 
   const handleSave = () => {
     setQuickError(null);
@@ -150,6 +158,15 @@ export function QuickCreateProductModal({
     }
     const rawQty = Number(stock) || 0;
     const finalQty = productPrefs.allowNegativeStock ? rawQty : Math.max(0, rawQty);
+    const activeBranchTarget =
+      (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('puntual_active_branch')) ||
+      branchList[0];
+    const orgLists = priceListsPrefs.lists;
+    const initialPriceLists: PriceListEntry[] =
+      orgLists.length > 0
+        ? orgLists.map((l, idx) => ({ id: l.id, name: l.name, price: idx === 0 ? numPrice : 0 }))
+        : [{ id: 'pl-pub', name: 'Público', price: numPrice }];
+
     const created = addProduct({
       type,
       name: name.trim(),
@@ -165,15 +182,18 @@ export function QuickCreateProductModal({
       trackStock: type === 'producto',
       trackLots: false,
       allowManufacturing: false,
-      chargeTaxes: true,
-      iva: '16',
-      ieps: 'none',
+      chargeTaxes: defaultChargeTaxes,
+      iva: defaultIva,
+      ieps: defaultIeps,
       cost: numCost,
       costIncludesTax,
-      priceLists: [{ id: 'pl-pub', name: 'Público', price: numPrice }],
+      priceLists: initialPriceLists,
       stockByBranch: branchList.map((b, i) => ({
         branch: b,
-        quantity: type === 'producto' && i === 0 ? finalQty : 0,
+        quantity:
+          type === 'producto' && (b === activeBranchTarget || (!branchList.includes(activeBranchTarget) && i === 0))
+            ? finalQty
+            : 0,
         reserved: 0,
         minStock: 5,
       })),
@@ -184,6 +204,11 @@ export function QuickCreateProductModal({
   };
 
   const handleFullEditor = () => {
+    const activeBranchTarget =
+      (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('puntual_active_branch')) ||
+      branchList[0];
+    const rawQty = Number(stock) || 0;
+    const finalQty = productPrefs.allowNegativeStock ? rawQty : Math.max(0, rawQty);
     const draft: Partial<InventoryProduct> = {
       type,
       name: name.trim(),
@@ -195,7 +220,10 @@ export function QuickCreateProductModal({
       priceLists: [{ id: 'pl-pub', name: 'Público', price: numPrice }],
       stockByBranch: branchList.map((b, i) => ({
         branch: b,
-        quantity: type === 'producto' && i === 0 ? Math.max(0, Number(stock) || 0) : 0,
+        quantity:
+          type === 'producto' && (b === activeBranchTarget || (!branchList.includes(activeBranchTarget) && i === 0))
+            ? finalQty
+            : 0,
         reserved: 0,
         minStock: 0,
       })),
@@ -568,9 +596,21 @@ function ProductFullEditor({
     return branchList.map((b) => byName.get(b) ?? { branch: b, quantity: 0, reserved: 0, minStock: 0 });
   });
 
-  const [chargeTaxes, setChargeTaxes] = useState(initialProduct?.chargeTaxes ?? true);
-  const [iva, setIva] = useState<IvaOptionValue>(initialProduct?.iva ?? '16');
-  const [ieps, setIeps] = useState<IepsOptionValue>(initialProduct?.ieps ?? 'none');
+  const [chargeTaxes, setChargeTaxes] = useState(
+    initialProduct?.chargeTaxes ?? productPrefs.defaultChargeTaxes ?? true
+  );
+  const [iva, setIva] = useState<IvaOptionValue>(
+    initialProduct?.iva ?? productPrefs.defaultIva ?? '16'
+  );
+  const [ieps, setIeps] = useState<IepsOptionValue>(
+    initialProduct?.ieps ?? productPrefs.defaultIeps ?? 'none'
+  );
+  const [lots, setLots] = useState(initialProduct?.lots ?? []);
+  const [newLotNumber, setNewLotNumber] = useState('');
+  const [newLotExpires, setNewLotExpires] = useState('');
+  const [newLotQty, setNewLotQty] = useState('1');
+  const [newLotBranch, setNewLotBranch] = useState(branchList[0] ?? 'Sucursal Centro');
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   const [variants, setVariants] = useState<ProductVariant[]>(initialProduct?.variants ?? []);
   const [variantDrafts, setVariantDrafts] = useState<Record<string, string>>(() => {
@@ -623,18 +663,24 @@ function ProductFullEditor({
     return sum + (prod?.cost ?? 0) * ki.quantity;
   }, 0);
 
-  const effectiveCost = type === 'kit' ? computedKitCost : Number(cost) || 0;
+  const effectiveCost = type === 'kit' ? computedKitCost : Math.max(0, Number(cost) || 0);
 
   const { organizationId } = useAuth();
 
   const handleImageFile = async (file: File | undefined) => {
     if (!file) return;
-    const res = await uploadPublicAsset(organizationId, 'products', file);
-    if (!res.ok || !res.url) {
-      setFormError(res.error || 'No se pudo subir la imagen.');
-      return;
+    setFormError(null);
+    setUploadingImage(true);
+    try {
+      const res = await uploadPublicAsset(organizationId, 'products', file);
+      if (!res.ok || !res.url) {
+        setFormError(res.error || 'No se pudo subir la imagen.');
+        return;
+      }
+      setImageUrl(res.url);
+    } finally {
+      setUploadingImage(false);
     }
-    setImageUrl(res.url);
   };
 
   const [formError, setFormError] = useState<string | null>(null);
@@ -643,16 +689,36 @@ function ProductFullEditor({
     const cleanBarcode = barcode.trim();
     const cleanSku = sku.trim();
     // Parsear variantes desde variantDrafts para no perder comas ni valores sin blur
-    const parsedVariants: ProductVariant[] = variants
-      .map((v) => {
-        const raw = variantDrafts[v.id] !== undefined ? variantDrafts[v.id] : v.values.join(', ');
-        const vals = raw
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-        return { ...v, attribute: v.attribute.trim(), values: vals };
-      })
-      .filter((v) => v.attribute && v.values.length > 0);
+    const parsedVariants: ProductVariant[] =
+      type === 'producto'
+        ? variants
+            .map((v) => {
+              const raw = variantDrafts[v.id] !== undefined ? variantDrafts[v.id] : v.values.join(', ');
+              const vals = raw
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              return { ...v, attribute: v.attribute.trim(), values: vals };
+            })
+            .filter((v) => v.attribute && v.values.length > 0)
+        : [];
+
+    // Preservar configuración de fabricación si la sección está oculta en Preferencias
+    const finalAllowManufacturing =
+      type !== 'producto'
+        ? false
+        : productPrefs.showManufacturingSection
+          ? allowManufacturing
+          : Boolean(initialProduct?.allowManufacturing);
+
+    const finalManufacturingRecipe =
+      type !== 'producto'
+        ? undefined
+        : productPrefs.showManufacturingSection
+          ? allowManufacturing
+            ? recipe
+            : undefined
+          : initialProduct?.manufacturingRecipe;
 
     const payload: Omit<InventoryProduct, 'id' | 'createdAt'> = {
       type,
@@ -662,7 +728,7 @@ function ProductFullEditor({
       category: category.trim() || (type === 'servicio' ? 'Servicios' : type === 'kit' ? 'Kits' : 'General'),
       brand: brand.trim() || 'Sin marca',
       unit,
-      location: showLocation ? location.trim() : undefined,
+      location: type === 'producto' && showLocation ? location.trim() : undefined,
       description: description.trim() || undefined,
       accent,
       imageUrl: imageUrl || undefined,
@@ -671,7 +737,7 @@ function ProductFullEditor({
       requiresPrescription,
       trackStock: type === 'producto' ? trackStock : false,
       trackLots: type === 'producto' ? trackLots : false,
-      allowManufacturing: type === 'producto' && productPrefs.showManufacturingSection ? allowManufacturing : false,
+      allowManufacturing: finalAllowManufacturing,
       chargeTaxes,
       iva,
       ieps,
@@ -681,7 +747,8 @@ function ProductFullEditor({
       satKey: satKey.trim() || undefined,
       stockByBranch,
       variants: parsedVariants,
-      manufacturingRecipe: allowManufacturing && productPrefs.showManufacturingSection ? recipe : undefined,
+      lots: type === 'producto' && trackLots ? lots : undefined,
+      manufacturingRecipe: finalManufacturingRecipe,
       kitItems: type === 'kit' ? kitItems : undefined,
       kitBillingMode: type === 'kit' ? kitBillingMode : undefined,
     };
@@ -699,6 +766,10 @@ function ProductFullEditor({
     setFormError(null);
     if (!name.trim()) {
       setFormError('Ingresa el nombre del producto.');
+      return;
+    }
+    if (type === 'kit' && kitItems.length === 0) {
+      setFormError('Agrega al menos un producto componente al Kit antes de guardar.');
       return;
     }
     const cleanBarcode = barcode.trim();
@@ -721,11 +792,17 @@ function ProductFullEditor({
         return;
       }
     }
-    // Validar margen mínimo si está activado en Preferencias -> Ventas
+    // Validar margen mínimo si está activado en Preferencias -> Ventas (sin bypass por precio 0)
     if (salesConfig.enforceMinMargin && effectiveCost > 0) {
-      const belowMargin = priceLists.find((pl) => {
+      const belowMargin = priceLists.find((pl, idx) => {
+        if (idx === 0 && pl.price <= 0) return true;
         if (pl.price <= 0) return false;
-        const { margin } = computeMarginAndProfit(pl.price, effectiveCost);
+        const { margin } = computeMarginAndProfit(pl.price, effectiveCost, {
+          costIncludesTax,
+          chargeTaxes,
+          iva,
+          ieps,
+        });
         return margin < salesConfig.minMarginPercent;
       });
       if (belowMargin) {
@@ -943,9 +1020,22 @@ function ProductFullEditor({
 
         {/* Imágenes */}
         <div className="premium-card rounded-2xl p-5 flex flex-col justify-between gap-4">
-          <h2 className="font-display text-sm font-bold text-carbon-950">Imágenes</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="font-display text-sm font-bold text-carbon-950">Imagen</h2>
+            {imageUrl && (
+              <button
+                type="button"
+                onClick={() => setImageUrl('')}
+                className="text-[11px] font-semibold text-rose-600 hover:text-rose-800 cursor-pointer"
+              >
+                Quitar imagen
+              </button>
+            )}
+          </div>
           <label className="flex-1 min-h-[160px] rounded-2xl border-2 border-dashed border-carbon-200 hover:border-emerald-400 bg-carbon-50/60 flex flex-col items-center justify-center gap-2 p-4 cursor-pointer transition relative overflow-hidden">
-            {imageUrl ? (
+            {uploadingImage ? (
+              <span className="text-xs font-semibold text-emerald-700 animate-pulse">Subiendo imagen...</span>
+            ) : imageUrl ? (
               <>
                 <img src={imageUrl} alt="Vista previa" className="h-32 w-32 object-cover rounded-xl shadow-sm" />
                 <span className="text-[11px] font-semibold text-emerald-700">Cambiar imagen</span>
@@ -954,13 +1044,18 @@ function ProductFullEditor({
               <>
                 <ImagePlus className="h-7 w-7 text-emerald-600" />
                 <span className="text-xs font-semibold text-emerald-700">Añadir imagen</span>
-                <span className="text-[11px] text-carbon-400">PNG, JPG o WebP</span>
+                <span className="text-[11px] text-carbon-400">PNG, JPG o WebP (máx. 5 MB)</span>
               </>
             )}
             <input
               type="file"
-              accept="image/*"
-              onChange={(e) => handleImageFile(e.target.files?.[0])}
+              accept="image/png,image/jpeg,image/webp"
+              disabled={uploadingImage}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                void handleImageFile(file);
+              }}
               className="hidden"
             />
           </label>
@@ -1367,13 +1462,14 @@ function ProductFullEditor({
                         <input
                           type="number"
                           min={0}
+                          disabled={mode === 'edit' && !canEditStock}
                           value={bs.minStock}
                           onChange={(e) =>
                             setStockByBranch((prev) =>
                               prev.map((x, i) => (i === idx ? { ...x, minStock: Math.max(0, Number(e.target.value) || 0) } : x))
                             )
                           }
-                          className="w-28 rounded-xl border border-carbon-200 px-3 py-1.5 text-xs tabular-nums"
+                          className="w-28 rounded-xl border border-carbon-200 px-3 py-1.5 text-xs tabular-nums disabled:bg-carbon-50 disabled:text-carbon-400"
                         />
                       </td>
                     </tr>
@@ -1382,11 +1478,117 @@ function ProductFullEditor({
               </table>
             </div>
           )}
+
+          {trackLots && (
+            <div className="mt-3 pt-3 border-t border-carbon-100 space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-carbon-900">Lotes y Caducidades activos</p>
+                <span className="text-[11px] text-carbon-500">
+                  Se descuentan automáticamente por {productPrefs.lotExitMode === 'auto' ? 'caducidad más próxima (FEFO)' : 'orden de registro'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
+                <div>
+                  <label className="block text-[11px] font-semibold text-carbon-600 mb-1">Núm. Lote</label>
+                  <input
+                    type="text"
+                    value={newLotNumber}
+                    onChange={(e) => setNewLotNumber(e.target.value)}
+                    placeholder="Ej. LOT-2026-A"
+                    className="w-full rounded-xl border border-carbon-200 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-carbon-600 mb-1">Caducidad</label>
+                  <input
+                    type="date"
+                    value={newLotExpires}
+                    onChange={(e) => setNewLotExpires(e.target.value)}
+                    className="w-full rounded-xl border border-carbon-200 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-carbon-600 mb-1">Sucursal</label>
+                  <select
+                    value={newLotBranch}
+                    onChange={(e) => setNewLotBranch(e.target.value)}
+                    className="w-full rounded-xl border border-carbon-200 px-2.5 py-1.5 text-xs bg-white"
+                  >
+                    {branchList.map((b) => (
+                      <option key={b} value={b}>{b}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-carbon-600 mb-1">Cantidad</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={newLotQty}
+                    onChange={(e) => setNewLotQty(e.target.value)}
+                    className="w-full rounded-xl border border-carbon-200 px-2.5 py-1.5 text-xs tabular-nums"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const num = newLotNumber.trim();
+                    const q = Math.max(0, Number(newLotQty) || 0);
+                    if (!num) return;
+                    setLots((prev) => [
+                      ...prev.filter((l) => !(l.lotNumber.toLowerCase() === num.toLowerCase() && l.branch === newLotBranch)),
+                      {
+                        id: `lot-${Date.now()}`,
+                        lotNumber: num,
+                        expiresAt: newLotExpires || undefined,
+                        quantity: q,
+                        branch: newLotBranch,
+                        cost: effectiveCost,
+                      },
+                    ]);
+                    setNewLotNumber('');
+                    setNewLotExpires('');
+                    setNewLotQty('1');
+                  }}
+                  className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                >
+                  + Agregar lote
+                </button>
+              </div>
+              {lots.length > 0 && (
+                <div className="rounded-xl border border-carbon-100 divide-y divide-carbon-100 bg-carbon-50/40">
+                  {lots.map((l) => (
+                    <div key={l.id} className="flex items-center justify-between px-3 py-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-carbon-900">{l.lotNumber}</span>
+                        <span className="text-carbon-500">{l.branch}</span>
+                        {l.expiresAt && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[10px] font-semibold">
+                            Caduca: {l.expiresAt}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-bold tabular-nums text-carbon-900">{l.quantity} {unit}</span>
+                        <button
+                          type="button"
+                          onClick={() => setLots((prev) => prev.filter((x) => x.id !== l.id))}
+                          className="text-carbon-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Impuestos (Producto y Servicio) */}
-      {type !== 'kit' && (
+      {/* Impuestos (Producto, Servicio o Kit facturado como concepto único) */}
+      {(type !== 'kit' || kitBillingMode === 'single') && (
         <div className="premium-card rounded-2xl p-5 space-y-4">
           <h2 className="font-display text-sm font-bold text-carbon-950">Impuestos</h2>
           <label className="flex items-center gap-2 text-xs font-medium text-carbon-800 cursor-pointer">
@@ -1594,9 +1796,13 @@ function ProductFullEditor({
                 type="number"
                 min={0}
                 step="0.01"
+                disabled={mode === 'edit' && !canEditCost}
                 value={cost}
-                onChange={(e) => setCost(e.target.value)}
-                className="w-full rounded-xl border border-carbon-200 pl-7 pr-20 py-2 text-sm font-semibold tabular-nums"
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setCost(v === '' ? '' : String(Math.max(0, Number(v) || 0)));
+                }}
+                className="w-full rounded-xl border border-carbon-200 pl-7 pr-20 py-2 text-sm font-semibold tabular-nums disabled:bg-carbon-50 disabled:text-carbon-400"
               />
               <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-carbon-400">por {unit}</span>
             </div>
@@ -1613,14 +1819,19 @@ function ProductFullEditor({
               <tr className="border-b border-carbon-100 text-carbon-500">
                 <th className="text-left py-2 font-semibold">Lista de Precios</th>
                 <th className="text-left py-2 font-semibold">Precio de Venta (Con Impuestos)</th>
-                <th className="text-right py-2 font-semibold">Margen</th>
-                <th className="text-right py-2 font-semibold">Ganancia</th>
+                {canViewCost && <th className="text-right py-2 font-semibold">Margen</th>}
+                {canViewCost && <th className="text-right py-2 font-semibold">Ganancia</th>}
                 <th className="w-8" />
               </tr>
             </thead>
             <tbody className="divide-y divide-carbon-100">
               {priceLists.map((pl, idx) => {
-                const { margin, profit } = computeMarginAndProfit(pl.price, effectiveCost);
+                const { margin, profit } = computeMarginAndProfit(pl.price, effectiveCost, {
+                  costIncludesTax,
+                  chargeTaxes,
+                  iva,
+                  ieps,
+                });
                 return (
                   <tr key={pl.id}>
                     <td className="py-2.5 pr-3">
@@ -1651,23 +1862,27 @@ function ProductFullEditor({
                         />
                       </div>
                     </td>
-                    <td
-                      className={`py-2.5 text-right font-bold tabular-nums ${
-                        salesConfig.enforceMinMargin && pl.price > 0 && margin < salesConfig.minMarginPercent
-                          ? 'text-rose-600'
-                          : 'text-emerald-700'
-                      }`}
-                    >
-                      {pl.price > 0 ? `${margin}%` : '--'}
-                      {salesConfig.enforceMinMargin && pl.price > 0 && margin < salesConfig.minMarginPercent && (
-                        <span className="block text-[10px] font-semibold text-rose-500">
-                          Mín. {salesConfig.minMarginPercent}%
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 text-right font-semibold tabular-nums text-carbon-700">
-                      {pl.price > 0 ? formatMXN(profit) : '--'}
-                    </td>
+                    {canViewCost && (
+                      <td
+                        className={`py-2.5 text-right font-bold tabular-nums ${
+                          salesConfig.enforceMinMargin && pl.price > 0 && margin < salesConfig.minMarginPercent
+                            ? 'text-rose-600'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        {pl.price > 0 ? `${margin}%` : '--'}
+                        {salesConfig.enforceMinMargin && pl.price > 0 && margin < salesConfig.minMarginPercent && (
+                          <span className="block text-[10px] font-semibold text-rose-500">
+                            Mín. {salesConfig.minMarginPercent}%
+                          </span>
+                        )}
+                      </td>
+                    )}
+                    {canViewCost && (
+                      <td className="py-2.5 text-right font-semibold tabular-nums text-carbon-700">
+                        {pl.price > 0 ? formatMXN(profit) : '--'}
+                      </td>
+                    )}
                     <td className="py-2.5 text-right">
                       {idx > 0 && (
                         <button
@@ -1700,7 +1915,7 @@ function ProductFullEditor({
       </div>
 
       {/* Facturación SAT */}
-      {type !== 'kit' && (
+      {(type !== 'kit' || kitBillingMode === 'single') && (
         <div className="premium-card rounded-2xl p-5 space-y-2">
           <h2 className="font-display text-sm font-bold text-carbon-950">Facturación</h2>
           <label className="block text-xs font-semibold text-carbon-700">Clave SAT</label>
@@ -2630,7 +2845,23 @@ export function ProductsModule({
           open={Boolean(deleteTarget)}
           onClose={() => setDeleteTarget(null)}
           title="¿Eliminar producto?"
-          message={`Se eliminará "${deleteTarget?.name}" de tu catálogo. Esta acción no se puede deshacer.`}
+          message={(() => {
+            if (!deleteTarget) return '';
+            const totalQty = getProductTotalStock(deleteTarget);
+            const usedInKits = products.filter(
+              (p) =>
+                p.id !== deleteTarget.id &&
+                ((p.kitItems ?? []).some((k) => k.productId === deleteTarget.id) ||
+                  (p.manufacturingRecipe ?? []).some((r) => r.productId === deleteTarget.id))
+            );
+            const warnings: string[] = [];
+            if (totalQty > 0) warnings.push(`tiene ${totalQty} ${deleteTarget.unit} en existencias`);
+            if (usedInKits.length > 0)
+              warnings.push(`es componente de ${usedInKits.length} kit(s)/receta(s): ${usedInKits.map((k) => k.name).join(', ')}`);
+            return warnings.length > 0
+              ? `⚠️ Atención: "${deleteTarget.name}" ${warnings.join(' y ')}. Si lo eliminas se quitará de los kits/recetas donde participa y no se podrá deshacer.`
+              : `Se eliminará "${deleteTarget.name}" de tu catálogo. Esta acción no se puede deshacer.`;
+          })()}
           confirmLabel="Eliminar"
           tone="danger"
           onConfirm={() => {

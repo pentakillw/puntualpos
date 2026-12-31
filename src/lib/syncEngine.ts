@@ -38,7 +38,7 @@ const STORE_DRAFTS = 'pos_drafts';
 const CHANNEL_NAME = 'puntualpos_sync_bus';
 const MAX_RETRIES = 8;
 const RETRY_DELAYS_MS = [800, 1500, 2500, 4000, 6000, 8000, 10000, 12000];
-const EXEC_TIMEOUT_MS = 12_000;
+const EXEC_TIMEOUT_MS = 20_000; // Siempre mayor a SUPABASE_FETCH_TIMEOUT_MS (15s) para evitar duplicados por timeout prematuro
 
 const COALESCABLE_OPERATIONS = new Set([
   'org_patch',
@@ -55,9 +55,56 @@ const COALESCABLE_OPERATIONS = new Set([
 const executors = new Map<string, OutboxExecutor>();
 const listeners = new Set<() => void>();
 let currentItems: OutboxMutation[] = [];
+let activeSyncOrgId: string | null = null;
+let authRefreshHandler: (() => Promise<boolean>) | null = null;
 let isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
 let isDraining = false;
 let drainAgainRequested = false;
+
+export function setActiveSyncOrganization(orgId: string | null): void {
+  activeSyncOrgId = orgId;
+  notifyListeners();
+  if (orgId && isOnline) {
+    void drainOutbox();
+  }
+}
+
+export function setSyncAuthRefreshHandler(handler: (() => Promise<boolean>) | null): void {
+  authRefreshHandler = handler;
+}
+
+/**
+ * Limpia completamente la cola Outbox, borradores POS y fallback localStorage
+ * al cerrar sesión para evitar cualquier fuga entre negocios en PCs compartidas.
+ */
+export async function clearSyncStorageForTenant(): Promise<void> {
+  activeSyncOrgId = null;
+  currentItems = [];
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+  try {
+    localStorage.removeItem('puntualpos_outbox_fallback');
+  } catch {
+    // ignore
+  }
+  try {
+    const db = await openDb();
+    if (db) {
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction([STORE_OUTBOX, STORE_DRAFTS], 'readwrite');
+        tx.objectStore(STORE_OUTBOX).clear();
+        tx.objectStore(STORE_DRAFTS).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    }
+  } catch {
+    // ignore
+  }
+  notifyListeners();
+}
 let initialized = false;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -445,6 +492,8 @@ export async function enqueueMutation(params: {
           ...params.payload,
           includeInitialStock:
             Boolean(existing.payload.includeInitialStock) || Boolean(params.payload.includeInitialStock),
+          syncStockQuantities:
+            Boolean(existing.payload.syncStockQuantities) || Boolean(params.payload.syncStockQuantities),
         };
       }
 
@@ -522,6 +571,10 @@ export async function drainOutbox(): Promise<void> {
       for (const item of items) {
         if (!isOnline) break;
         if (item.status === 'failed') continue;
+        // Aislamiento estricto multi-tenant: solo drenar mutaciones del negocio activo
+        if (activeSyncOrgId && item.orgId && item.orgId !== activeSyncOrgId) {
+          continue;
+        }
         if (item.nextRetryAt > now) {
           earliestNextRetry = Math.min(earliestNextRetry, item.nextRetryAt);
           continue;
@@ -547,6 +600,17 @@ export async function drainOutbox(): Promise<void> {
             notifyListeners();
             broadcastUpdate('queue_changed');
           } else {
+            const errLower = String(res.error || '').toLowerCase();
+            if (
+              authRefreshHandler &&
+              (errLower.includes('jwt') || errLower.includes('401') || errLower.includes('expired'))
+            ) {
+              try {
+                await authRefreshHandler();
+              } catch {
+                // ignore
+              }
+            }
             const retryable = res.retryable !== false && item.retries < MAX_RETRIES;
             item.retries += 1;
             item.lastError = res.error || 'Error al sincronizar con el servidor';
@@ -706,9 +770,12 @@ export function useSyncHealth(): SyncHealthSnapshot {
     };
   }, []);
 
-  const failedItems = currentItems.filter((i) => i.status === 'failed');
-  const pendingItems = currentItems.filter((i) => i.status === 'pending' || i.status === 'syncing');
-  const syncingCount = currentItems.filter((i) => i.status === 'syncing').length;
+  const visibleItems = activeSyncOrgId
+    ? currentItems.filter((i) => !i.orgId || i.orgId === activeSyncOrgId)
+    : currentItems;
+  const failedItems = visibleItems.filter((i) => i.status === 'failed');
+  const pendingItems = visibleItems.filter((i) => i.status === 'pending' || i.status === 'syncing');
+  const syncingCount = visibleItems.filter((i) => i.status === 'syncing').length;
 
   return {
     online: isOnline,

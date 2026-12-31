@@ -387,6 +387,14 @@ export async function fetchInventorySnapshot(orgId: string): Promise<{
     supabase.from('product_recipes').select('*').eq('organization_id', orgId),
   ]);
 
+  // Cargar lotes de forma tolerante por si product_lots aún no ha sido creada en el proyecto
+  const lotsResult = await supabase
+    .from('product_lots')
+    .select('*')
+    .eq('organization_id', orgId)
+    .order('expires_at', { ascending: true });
+  const lotsData = lotsResult.error ? [] : (lotsResult.data ?? []);
+
   if (brErr || prodErr) {
     console.error('[PuntualPOS] Error cargando inventario desde Supabase:', brErr || prodErr);
     return null;
@@ -473,6 +481,7 @@ export async function fetchInventorySnapshot(orgId: string): Promise<{
       category: p.category || 'General',
       brand: p.brand || 'Sin marca',
       unit: p.unit || 'Unidad',
+      unitSatKey: p.unit_sat_key || undefined,
       location: p.location || undefined,
       description: p.description || undefined,
       accent: p.accent || 'bg-emerald-600',
@@ -500,6 +509,17 @@ export async function fetchInventorySnapshot(orgId: string): Promise<{
               minStock: 3,
             })),
       variants: Array.isArray(p.variants) && p.variants.length > 0 ? p.variants : undefined,
+      lots: (lotsData ?? [])
+        .filter((l: Record<string, any>) => l.product_id === p.id)
+        .map((l: Record<string, any>) => ({
+          id: l.id,
+          lotNumber: l.lot_number,
+          expiresAt: l.expires_at || undefined,
+          quantity: Number(l.quantity) || 0,
+          branch: (brNameById.get(l.branch_id) ?? defaultBranchName) as BranchName,
+          cost: Number(l.cost) || 0,
+          notes: l.notes || undefined,
+        })),
       kitItems: kitRecipes.length > 0 ? kitRecipes : undefined,
       manufacturingRecipe: mfgRecipes.length > 0 ? mfgRecipes : undefined,
       kitBillingMode: p.kit_billing_mode || undefined,
@@ -680,9 +700,78 @@ export async function fetchInventorySnapshot(orgId: string): Promise<{
 export async function syncProductUpsert(
   orgId: string,
   p: InventoryProduct,
-  options?: { includeInitialStock?: boolean; syncStockQuantities?: boolean }
+  options?: { includeInitialStock?: boolean; syncStockQuantities?: boolean; idempotencyKey?: string; userName?: string }
 ): Promise<string | null> {
   if (!supabase) return null;
+
+  // Vía rápida atómica (1 solo viaje HTTP): rpc_upsert_product_full
+  try {
+    const recipes: { kind: 'kit' | 'manufacturing'; componentProductId: string; quantity: number }[] = [];
+    if (p.type === 'kit' && Array.isArray(p.kitItems)) {
+      p.kitItems.forEach((k) => recipes.push({ kind: 'kit', componentProductId: k.productId, quantity: k.quantity }));
+    }
+    if (p.allowManufacturing && Array.isArray(p.manufacturingRecipe)) {
+      p.manufacturingRecipe.forEach((r) =>
+        recipes.push({ kind: 'manufacturing', componentProductId: r.productId, quantity: r.quantity })
+      );
+    }
+
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('rpc_upsert_product_full', {
+      p_org_id: orgId,
+      p_product: {
+        id: isUuid(p.id) ? p.id : null,
+        type: p.type,
+        name: p.name,
+        sku: p.sku,
+        barcode: p.barcode,
+        category: p.category,
+        brand: p.brand,
+        unit: p.unit,
+        unitSatKey: p.unitSatKey ?? null,
+        location: p.location ?? null,
+        description: p.description ?? null,
+        accent: p.accent,
+        imageUrl: p.imageUrl ?? null,
+        sellInPos: p.sellInPos,
+        showInCatalog: p.showInCatalog,
+        requiresPrescription: p.requiresPrescription,
+        trackStock: p.trackStock,
+        trackLots: p.trackLots,
+        allowManufacturing: p.allowManufacturing,
+        chargeTaxes: p.chargeTaxes,
+        iva: p.iva,
+        ieps: p.ieps,
+        cost: p.cost,
+        costIncludesTax: p.costIncludesTax,
+        satKey: p.satKey?.trim() || null,
+        variants: p.variants ?? [],
+        kitBillingMode: p.kitBillingMode ?? 'separate',
+      },
+      p_price_lists: p.priceLists.map((pl) => ({ name: pl.name, price: pl.price })),
+      p_stock_by_branch: p.stockByBranch.map((s) => ({
+        branch: s.branch,
+        quantity: s.quantity,
+        minStock: s.minStock,
+      })),
+      p_recipes: recipes,
+      p_lots: Array.isArray(p.lots) ? p.lots : null,
+      p_include_initial_stock: Boolean(options?.includeInitialStock),
+      p_sync_stock_quantities: Boolean(options?.syncStockQuantities),
+      p_user_name: options?.userName || 'Sistema',
+      p_idempotency_key: options?.idempotencyKey ?? null,
+    });
+
+    if (!rpcErr && rpcData?.productId) {
+      return String(rpcData.productId);
+    }
+    if (rpcErr && !rpcErr.message?.toLowerCase().includes('could not find the function')) {
+      console.error('[PuntualPOS] Error en rpc_upsert_product_full:', rpcErr.message);
+      return null;
+    }
+  } catch (e) {
+    console.warn('[PuntualPOS] Fallback a syncProductUpsert legacy:', e);
+  }
+
   const payload = {
     ...(isUuid(p.id) ? { id: p.id } : {}),
     organization_id: orgId,
@@ -722,12 +811,22 @@ export async function syncProductUpsert(
 
   const [plMap, brMap] = await Promise.all([getPriceListMap(orgId), getBranchMap(orgId)]);
 
-  // Sincronizar precios por lista sin sobrescribir Público con listas ad-hoc
+  // Sincronizar precios por lista: si la lista no existe en price_lists, crearla para no perder el precio
   const savedPriceListIds: string[] = [];
   for (let idx = 0; idx < p.priceLists.length; idx++) {
     const pl = p.priceLists[idx];
     let plId = plMap.get(pl.name) ?? (isUuid(pl.id) ? pl.id : undefined);
-    // Solo usar fallback a la primera lista para el primer precio (Público) si no hay match por nombre
+    if (!plId && pl.name.trim()) {
+      const { data: createdPl } = await supabase
+        .from('price_lists')
+        .insert({ organization_id: orgId, name: pl.name.trim(), is_default: idx === 0 && plMap.size === 0 })
+        .select('id')
+        .maybeSingle();
+      if (createdPl?.id) {
+        plId = createdPl.id as string;
+        plMap.set(pl.name.trim(), plId);
+      }
+    }
     if (!plId && idx === 0) {
       plId = plMap.values().next().value;
     }
@@ -1912,7 +2011,8 @@ export async function syncCashMovementInsert(orgId: string, mov: MoneyMovement):
   if (!supabase) return { ok: true };
   const branchId = await resolveBranchId(orgId, mov.branch);
   if (!branchId) return { ok: false, error: 'Sucursal no encontrada para el movimiento de caja' };
-  const { error } = await supabase.from('money_movements').insert({
+  const row = {
+    ...(isUuid(mov.id) ? { id: mov.id } : {}),
     organization_id: orgId,
     branch_id: branchId,
     register_name: mov.register,
@@ -1922,7 +2022,10 @@ export async function syncCashMovementInsert(orgId: string, mov: MoneyMovement):
     category: mov.category,
     amount: mov.amount,
     user_name: mov.user,
-  });
+  };
+  const { error } = isUuid(mov.id)
+    ? await supabase.from('money_movements').upsert(row, { onConflict: 'id', ignoreDuplicates: true })
+    : await supabase.from('money_movements').insert(row);
   if (error) {
     console.error('[PuntualPOS] Error registrando movimiento de dinero en Supabase:', error);
     return { ok: false, error: error.message };
@@ -2154,9 +2257,23 @@ export interface AtomicPosSalePayload {
   dueDate?: string;
   notes?: string;
   wantsInvoice: boolean;
-  items: { productId: string; productName: string; quantity: number; unitPrice: number; unitCost: number }[];
+  items: {
+    productId: string;
+    productName: string;
+    variantLabel?: string;
+    lotNumber?: string;
+    quantity: number;
+    unitPrice: number;
+    unitCost: number;
+    taxAmount?: number;
+    ivaRate?: number;
+    iepsRate?: number;
+    satKey?: string;
+  }[];
   payments: { amount: number; method: string; registerName: string }[];
   allowOfflineOversell?: boolean;
+  prescriptionData?: { doctorName: string; licenseNumber: string; folio: string } | null;
+  shiftId?: string | null;
 }
 
 export async function executeAtomicPosSale(
@@ -2207,6 +2324,8 @@ export async function executeAtomicPosSale(
     p_idempotency_key: idempotencyKey,
     p_sale_id: isUuid(payload.saleId) ? payload.saleId : null,
     p_allow_offline_oversell: Boolean(payload.allowOfflineOversell),
+    p_prescription_data: payload.prescriptionData ?? null,
+    p_shift_id: isUuid(payload.shiftId) ? payload.shiftId : null,
   });
 
   if (error) {
@@ -2407,15 +2526,36 @@ export async function executeAtomicSalePayment(
   return { ok: true };
 }
 
+export async function rpcDeliverSaleOrder(
+  orgId: string,
+  params: { saleId: string; delivered: boolean; userName: string },
+  idempotencyKey?: string
+): Promise<{ ok: boolean; retryable?: boolean; error?: string }> {
+  if (!supabase || !isUuid(params.saleId)) return { ok: true };
+  const { error } = await supabase.rpc('rpc_deliver_sale_order', {
+    p_org_id: orgId,
+    p_sale_id: params.saleId,
+    p_delivered: params.delivered,
+    p_user_name: params.userName,
+    p_idempotency_key: idempotencyKey ?? null,
+  });
+  if (error) {
+    console.error('[PuntualPOS] Error en rpc_deliver_sale_order:', error);
+    return { ok: false, retryable: isRetryableSupabaseError(error), error: error.message };
+  }
+  return { ok: true };
+}
+
 export async function rpcGetPublicCatalog(orgSlug: string) {
-  if (!supabase) return null;
+  if (!supabase) return { found: false, networkError: true as const };
   const { data, error } = await supabase.rpc('rpc_get_public_catalog', { p_org_slug: orgSlug });
   if (error) {
     console.error('[PuntualPOS] Error cargando catálogo público:', error);
-    return null;
+    return { found: false, networkError: true as const };
   }
   return data as {
     found: boolean;
+    networkError?: boolean;
     organization?: {
       id: string;
       name: string;
@@ -2438,6 +2578,12 @@ export async function rpcGetPublicCatalog(orgSlug: string) {
       imageUrl?: string | null;
       trackStock: boolean;
       type: string;
+      requiresPrescription?: boolean;
+      chargeTaxes?: boolean;
+      iva?: string;
+      ieps?: string;
+      satKey?: string | null;
+      variants?: unknown[];
       price: number;
       availableStock: number;
     }[];
@@ -2450,10 +2596,19 @@ export async function rpcCreatePublicOrder(params: {
   buyerPhone: string;
   buyerEmail: string;
   deliveryMethod: string;
+  deliveryAddress?: string;
   paymentMethod: string;
-  items: { productId: string; quantity: number }[];
+  items: { productId: string; quantity: number; variantLabel?: string }[];
   idempotencyKey: string;
-}): Promise<{ ok: boolean; saleId?: string; customerId?: string; orderNumber?: number; total?: number; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  saleId?: string;
+  customerId?: string;
+  orderNumber?: number;
+  total?: number;
+  items?: { productId: string; productName: string; variantLabel?: string; quantity: number; unitPrice: number }[];
+  error?: string;
+}> {
   if (!supabase) return { ok: false, error: 'Supabase no configurado' };
   const { data, error } = await supabase.rpc('rpc_create_public_order_v2', {
     p_org_slug: params.orgSlug,
@@ -2464,6 +2619,7 @@ export async function rpcCreatePublicOrder(params: {
     p_payment_method: params.paymentMethod,
     p_items: params.items,
     p_idempotency_key: params.idempotencyKey,
+    p_delivery_address: params.deliveryAddress?.trim() || null,
   });
   if (error) {
     if (error.message?.toLowerCase().includes('could not find the function')) {
@@ -2487,6 +2643,7 @@ export async function rpcCreatePublicOrder(params: {
     customerId: data?.customerId,
     orderNumber: data?.orderNumber,
     total: data?.total,
+    items: Array.isArray(data?.items) ? data.items : undefined,
   };
 }
 
@@ -2562,7 +2719,22 @@ export function ensureSyncExecutorsRegistered() {
       item.payload as unknown as AtomicPosSalePayload,
       item.id
     );
+    if (res.ok && Array.isArray(res.data?.stockWarnings) && res.data.stockWarnings.length > 0) {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('puntualpos:stock-warning', { detail: { warnings: res.data.stockWarnings, label: item.label } })
+        );
+      }
+    }
     return { ok: res.ok, retryable: res.retryable, error: res.error };
+  });
+
+  registerOutboxExecutor('deliver_sale_order', async (item) => {
+    return rpcDeliverSaleOrder(
+      item.orgId,
+      item.payload as { saleId: string; delivered: boolean; userName: string },
+      item.id
+    );
   });
 
   registerOutboxExecutor('adjust_stock', async (item) => {
@@ -2625,6 +2797,7 @@ export function ensureSyncExecutorsRegistered() {
       {
         includeInitialStock: Boolean(item.payload.includeInitialStock),
         syncStockQuantities: Boolean(item.payload.syncStockQuantities),
+        idempotencyKey: item.id,
       }
     );
     return id ? { ok: true } : { ok: false, retryable: true, error: 'No se pudo guardar el producto' };
@@ -2674,6 +2847,21 @@ export function queueAtomicPosSale(orgId: string, payload: AtomicPosSalePayload,
     label,
     entityId: payload.saleId,
     payload: payload as unknown as Record<string, unknown>,
+  });
+}
+
+export function queueDeliverSaleOrder(
+  orgId: string,
+  params: { saleId: string; delivered: boolean; userName: string },
+  label: string
+) {
+  ensureSyncExecutorsRegistered();
+  return enqueueMutation({
+    orgId,
+    operation: 'deliver_sale_order',
+    label,
+    entityId: params.saleId,
+    payload: params as unknown as Record<string, unknown>,
   });
 }
 

@@ -20,6 +20,7 @@ import {
   queueAtomicSalePayment,
   queueCashMovementInsert,
   queueCustomerUpsert,
+  queueDeliverSaleOrder,
   queueOrgConfigPatch,
   queuePromotionUpsert,
   queueQuoteUpsert,
@@ -141,9 +142,15 @@ export function getCustomerFullName(c: Pick<Customer, 'firstName' | 'lastName'>)
 export interface SaleItem {
   productId: string;
   productName: string;
+  variantLabel?: string;
+  lotNumber?: string;
   quantity: number;
   unitPrice: number;
   unitCost: number;
+  taxAmount?: number;
+  ivaRate?: number;
+  iepsRate?: number;
+  satKey?: string;
 }
 
 export type SalePaymentStatus = 'pagada' | 'impaga' | 'deuda_pendiente';
@@ -193,6 +200,7 @@ export interface SaleRecord {
   paidAmount: number;
   payments: SalePayment[];
   invoiceId?: string;
+  prescriptionData?: { doctorName: string; licenseNumber: string; folio: string };
   notes?: string;
   history?: SaleHistoryEntry[];
 }
@@ -1419,6 +1427,7 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
           items: created.items,
           payments: rpcPayments,
           allowOfflineOversell: !isBrowserOnline(),
+          prescriptionData: created.prescriptionData ?? null,
         },
         `Venta #${nextNum} · $${created.total.toFixed(2)}`
       );
@@ -1902,7 +1911,13 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
       ...prev,
       sales: prev.sales.map((s) => (s.id === saleId ? updated : s)),
     }));
-    if (organizationId) void queueSaleUpdate(organizationId, updated);
+    if (organizationId) {
+      void queueDeliverSaleOrder(
+        organizationId,
+        { saleId, delivered, userName: actorName },
+        `${delivered ? 'Entrega' : 'Reversión'} Pedido #${existing.number}`
+      );
+    }
   };
 
   /* ---------------- Cotizaciones ---------------- */

@@ -109,7 +109,14 @@ export default function PublicStorePage() {
       }
       if (showSpinner) setRemoteLoading(true);
       const res = await rpcGetPublicCatalog(slug);
-      if (!res || !res.found || !res.organization) {
+      if (!res || res.networkError) {
+        // Error temporal de red: NO expulsar al cliente a "Tienda no encontrada" si ya había cargado
+        if (showSpinner) {
+          setRemoteLoading(false);
+        }
+        return;
+      }
+      if (!res.found || !res.organization) {
         setRemoteNotFound(true);
         setRemoteLoading(false);
         return;
@@ -125,41 +132,52 @@ export default function PublicStorePage() {
           | undefined,
       });
       setRemoteCategories(res.categories ?? []);
-      setRemoteProducts(
-        (res.products ?? []).map((p) => ({
-          id: p.id,
-          type: (p.type as InventoryProduct['type']) || 'producto',
-          name: p.name,
-          sku: p.sku || '',
-          barcode: '',
-          category: p.category || 'General',
-          brand: p.brand || 'Sin marca',
-          unit: p.unit || 'Unidad',
-          description: p.description || undefined,
-          accent: p.accent || 'bg-emerald-600',
-          imageUrl: p.imageUrl || undefined,
-          sellInPos: true,
-          showInCatalog: true,
-          requiresPrescription: false,
-          trackStock: Boolean(p.trackStock),
-          trackLots: false,
-          allowManufacturing: false,
-          chargeTaxes: true,
-          iva: '16',
-          ieps: 'none',
-          cost: 0,
-          costIncludesTax: true,
-          priceLists: [{ id: 'pl-pub', name: 'Público', price: Number(p.price) || 0 }],
-          stockByBranch: [
-            {
-              branch: 'Sucursal Centro',
-              quantity: Number(p.availableStock) || 0,
-              reserved: 0,
-              minStock: 0,
-            },
-          ],
-          createdAt: new Date().toISOString(),
-        }))
+      const mappedProducts: InventoryProduct[] = (res.products ?? []).map((p) => ({
+        id: p.id,
+        type: (p.type as InventoryProduct['type']) || 'producto',
+        name: p.name,
+        sku: p.sku || '',
+        barcode: '',
+        category: p.category || 'General',
+        brand: p.brand || 'Sin marca',
+        unit: p.unit || 'Unidad',
+        description: p.description || undefined,
+        accent: p.accent || 'bg-emerald-600',
+        imageUrl: p.imageUrl || undefined,
+        sellInPos: true,
+        showInCatalog: true,
+        requiresPrescription: Boolean(p.requiresPrescription),
+        trackStock: Boolean(p.trackStock),
+        trackLots: false,
+        allowManufacturing: false,
+        chargeTaxes: p.chargeTaxes !== false,
+        iva: (p.iva as InventoryProduct['iva']) || '16',
+        ieps: (p.ieps as InventoryProduct['ieps']) || 'none',
+        cost: 0,
+        costIncludesTax: true,
+        satKey: p.satKey || undefined,
+        variants: Array.isArray(p.variants) ? (p.variants as InventoryProduct['variants']) : undefined,
+        priceLists: [{ id: 'pl-pub', name: 'Público', price: Number(p.price) || 0 }],
+        stockByBranch: [
+          {
+            branch: 'Sucursal Centro',
+            quantity: Number(p.availableStock) || 0,
+            reserved: 0,
+            minStock: 0,
+          },
+        ],
+        createdAt: new Date().toISOString(),
+      }));
+      setRemoteProducts(mappedProducts);
+      // Reconciliar carrito en vivo con precios y disponibilidad actuales
+      setCart((prev) =>
+        prev
+          .map((item) => {
+            const fresh = mappedProducts.find((mp) => mp.id === item.product.id);
+            if (!fresh) return null;
+            return { ...item, product: fresh };
+          })
+          .filter((x): x is { product: InventoryProduct; quantity: number } => x !== null)
       );
       setRemoteLoading(false);
     },
@@ -531,6 +549,7 @@ export default function PublicStorePage() {
         buyerPhone: buyerPhone.trim(),
         buyerEmail: buyerEmail.trim(),
         deliveryMethod: effectiveDeliveryMethod,
+        deliveryAddress: buyerAddress.trim() || undefined,
         paymentMethod: effectivePaymentMethod,
         items: cart.map((c) => ({ productId: c.product.id, quantity: c.quantity })),
         idempotencyKey: orderIdempotencyKeyRef.current,
@@ -539,8 +558,13 @@ export default function PublicStorePage() {
       if (!res.ok) {
         const msg = res.error?.includes('STOCK_INSUFFICIENT')
           ? 'Uno o más productos acaban de quedarse sin stock suficiente. Revisa tu carrito e intenta de nuevo.'
-          : res.error || 'No se pudo enviar tu pedido. Revisa tu conexión e intenta nuevamente.';
+          : res.error?.includes('PRODUCT_UNAVAILABLE')
+            ? 'Uno de los productos de tu carrito ya no está disponible en el catálogo. Actualizamos tu carrito.'
+            : res.error?.includes('STORE_DISABLED')
+              ? 'Esta tienda en línea se encuentra pausada temporalmente.'
+              : res.error || 'No se pudo enviar tu pedido. Revisa tu conexión e intenta nuevamente.';
         setOrderError(msg);
+        void fetchRemoteCatalog(false);
         return;
       }
       orderIdempotencyKeyRef.current = newUuid();
@@ -556,11 +580,18 @@ export default function PublicStorePage() {
         deliveryMethod: effectiveDeliveryMethod,
         deliveryAddress: buyerAddress.trim() || undefined,
         paymentMethod: effectivePaymentMethod,
-        items: cart.map((c) => ({
-          name: c.product.name,
-          quantity: c.quantity,
-          unitPrice: getProductPublicPrice(c.product),
-        })),
+        items:
+          res.items && res.items.length > 0
+            ? res.items.map((it) => ({
+                name: it.productName,
+                quantity: it.quantity,
+                unitPrice: it.unitPrice,
+              }))
+            : cart.map((c) => ({
+                name: c.product.name,
+                quantity: c.quantity,
+                unitPrice: getProductPublicPrice(c.product),
+              })),
         total: res.total ?? cartTotal,
       };
       setCompletedOrder(snap);
@@ -977,13 +1008,28 @@ export default function PublicStorePage() {
             </button>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 premium-card rounded-3xl p-6 sm:p-8 items-center">
-              <div className="aspect-square rounded-2xl bg-carbon-50 flex items-center justify-center">
-                <ProductAvatar product={selectedProduct} size="lg" />
+              <div className="aspect-square rounded-2xl bg-carbon-50 flex items-center justify-center overflow-hidden">
+                {selectedProduct.imageUrl ? (
+                  <img
+                    src={selectedProduct.imageUrl}
+                    alt={selectedProduct.name}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <ProductAvatar product={selectedProduct} size="lg" />
+                )}
               </div>
               <div className="space-y-4">
-                <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs font-bold">
-                  {selectedProduct.category}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs font-bold">
+                    {selectedProduct.category}
+                  </span>
+                  {selectedProduct.requiresPrescription && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold">
+                      Requiere receta médica al entregar
+                    </span>
+                  )}
+                </div>
                 <h1 className="font-display text-2xl font-extrabold text-carbon-950">{selectedProduct.name}</h1>
                 <p className="text-2xl font-extrabold text-carbon-950 tabular-nums">
                   {formatMXN(getProductPublicPrice(selectedProduct))}
@@ -1188,9 +1234,23 @@ export default function PublicStorePage() {
                           <input
                             type="number"
                             min={1}
+                            max={
+                              !catalogConfig.allowOutOfStockOrders &&
+                              c.product.trackStock &&
+                              c.product.type !== 'servicio'
+                                ? Math.max(1, getStoreStock(c.product))
+                                : undefined
+                            }
                             value={c.quantity}
                             onChange={(e) => {
-                              const q = Math.max(1, Number(e.target.value) || 1);
+                              const raw = Math.max(1, Number(e.target.value) || 1);
+                              const maxAvail = getStoreStock(c.product);
+                              const q =
+                                !catalogConfig.allowOutOfStockOrders &&
+                                c.product.trackStock &&
+                                c.product.type !== 'servicio'
+                                  ? Math.min(raw, Math.max(1, maxAvail))
+                                  : raw;
                               setCart((prev) =>
                                 prev.map((x) => (x.product.id === c.product.id ? { ...x, quantity: q } : x))
                               );

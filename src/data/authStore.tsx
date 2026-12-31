@@ -284,6 +284,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [session?.user?.id, organization?.id, loadAccountContext]);
 
+  // Vincular organización activa y refresh automático de JWT en el motor de sincronización
+  useEffect(() => {
+    void import('../lib/syncEngine').then(({ setActiveSyncOrganization, setSyncAuthRefreshHandler }) => {
+      setActiveSyncOrganization(organization?.id ?? null);
+      setSyncAuthRefreshHandler(async () => {
+        if (!supabase) return false;
+        const { data, error } = await supabase.auth.refreshSession();
+        return !error && Boolean(data.session);
+      });
+    });
+  }, [organization?.id]);
+
   const signInWithPassword: AuthContextValue['signInWithPassword'] = async (email, password) => {
     if (!supabase) return { error: 'Supabase no está configurado en .env.local.' };
     const { data, error } = await supabase.auth.signInWithPassword({
@@ -347,6 +359,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     loadedUserIdRef.current = null;
     clearOrgCaches();
     clearLegacyAndTenantCaches(prevOrgId);
+    // Limpiar claves residuales de cajas, bloqueos PIN y portal en PCs compartidas
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (
+          k &&
+          (k.startsWith('puntualpos_bound_reg_') ||
+            k.startsWith('puntualpos_pin_lock_') ||
+            k.startsWith('puntual_portal_creds_v1_') ||
+            k === 'puntualpos_outbox_fallback')
+        ) {
+          toRemove.push(k);
+        }
+      }
+      toRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {
+      // ignore
+    }
+    try {
+      const { clearSyncStorageForTenant } = await import('../lib/syncEngine');
+      await clearSyncStorageForTenant();
+    } catch {
+      // ignore
+    }
     sessionStorage.removeItem('puntual_user_email');
     sessionStorage.removeItem('puntual_user_name');
     sessionStorage.removeItem('puntual_business_name');
