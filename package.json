@@ -12,7 +12,19 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui",
+    "test:e2e:live": "playwright test tests/e2e/live-smoke.spec.ts --headed",
+    "test:e2e:full": "playwright test tests/e2e/full-system-live.spec.ts --headed --workers=1",
+    "test:e2e:full:ui": "playwright test tests/e2e/full-system-live.spec.ts --ui",
+    "test:e2e:audit": "playwright test tests/e2e/deep-functional-audit.spec.ts --headed --workers=1",
+    "test:e2e:audit:ui": "playwright test tests/e2e/deep-functional-audit.spec.ts --ui",
+    "test:e2e:qa": "playwright test tests/e2e/audit --project=chromium --headed --workers=1",
+    "test:e2e:qa:ui": "playwright test tests/e2e/audit --project=chromium --ui",
+    "qa:manifest": "node scripts/generate-qa-1000-manifest.mjs",
+    "test:e2e:1000": "playwright test --project=qa-setup --project=qa-1000 --headed --workers=1",
+    "test:e2e:1000:headless": "playwright test --project=qa-setup --project=qa-1000 --workers=1",
+    "test:e2e:1000:ui": "playwright test --project=qa-setup --project=qa-1000 --ui"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",

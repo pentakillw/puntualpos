@@ -17,9 +17,37 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
+      testIgnore: /qa1000/,
       use: {
         ...devices['Desktop Chrome'],
         ...(process.env.CI ? {} : { channel: 'chrome' }),
+        launchOptions: {
+          args: ['--disable-quic'],
+        },
+      },
+    },
+    {
+      name: 'qa-setup',
+      testMatch: /qa1000[\\/]auth\.setup\.ts/,
+      use: {
+        ...devices['Desktop Chrome'],
+        ...(process.env.CI ? {} : { channel: 'chrome' }),
+        launchOptions: {
+          args: ['--disable-quic'],
+        },
+      },
+    },
+    {
+      name: 'qa-1000',
+      dependencies: ['qa-setup'],
+      testMatch: /qa1000[\\/]qa-1000\.spec\.ts/,
+      use: {
+        ...devices['Desktop Chrome'],
+        ...(process.env.CI ? {} : { channel: 'chrome' }),
+        storageState: '.auth/primary-session.json',
+        launchOptions: {
+          args: ['--disable-quic'],
+        },
       },
     },
   ],

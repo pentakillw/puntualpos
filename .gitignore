@@ -41,6 +41,8 @@ lerna-debug.log*
 .turbo/
 playwright-report/
 test-results/
+.auth/
+reports/
 
 # Editor & OS files
 .vscode/*
@@ -55,8 +57,9 @@ test-results/
 Thumbs.db
 desktop.ini
 
-# Raw design assets & local reference files (keep Docs/DESPLIEGUE_SUPABASE.md)
+# Raw design assets & local reference files (keep Docs/DESPLIEGUE_SUPABASE.md and Docs/qa-puntualpos-1000-tests.md)
 Docs/**
 !Docs/
 !Docs/DESPLIEGUE_SUPABASE.md
+!Docs/qa-puntualpos-1000-tests.md
 HTML_Precio_*.html
