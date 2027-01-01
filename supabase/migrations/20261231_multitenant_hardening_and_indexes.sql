@@ -6,6 +6,10 @@
 --   3) multitenant_performance_fk_indexes
 -- ============================================================================
 
+-- 0. Ensure product_prices.updated_at exists (required by rpc_upsert_product_full)
+ALTER TABLE public.product_prices
+  ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+
 -- 1. Fix mutable search_path on utility/trigger functions
 ALTER FUNCTION public.set_updated_at() SET search_path = public;
 ALTER FUNCTION public.bump_row_version() SET search_path = public;
@@ -131,11 +135,20 @@ GRANT EXECUTE ON FUNCTION public.rpc_get_client_portal(uuid) TO anon, authentica
 REVOKE ALL ON FUNCTION public.rpc_notify_portal_payment(uuid, numeric, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.rpc_notify_portal_payment(uuid, numeric, text, text) TO anon, authenticated;
 
--- 6. RLS Policy Hardening
-ALTER POLICY categories_public_read ON public.categories USING (false);
-ALTER POLICY profiles_update_own ON public.profiles
-  USING (id = (SELECT auth.uid()))
-  WITH CHECK (id = (SELECT auth.uid()));
+-- 6. RLS Policy Hardening (idempotente)
+DROP POLICY IF EXISTS categories_public_read ON public.categories;
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'profiles' AND policyname = 'profiles_update_own'
+  ) THEN
+    ALTER POLICY profiles_update_own ON public.profiles
+      USING (id = (SELECT auth.uid()))
+      WITH CHECK (id = (SELECT auth.uid()));
+  END IF;
+END $$;
 
 -- 7. Covering indexes for all 55 unindexed foreign keys
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_actor_user_id ON public.admin_audit_logs (actor_user_id);
