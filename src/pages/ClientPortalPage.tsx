@@ -178,14 +178,28 @@ export default function ClientPortalPage() {
     setLoadingRemote(false);
   }, [customerId, localCustomer]);
 
-  // Carga inicial + actualización en tiempo real cada 10s para ver ediciones de ventas/pedidos en vivo
+  // Carga inicial + actualización en vivo cada 8s (solo si la pestaña está visible)
+  // y refresco inmediato al volver a la pestaña o recuperar internet
   useEffect(() => {
     void fetchRemotePortal(true);
     if (localCustomer || !customerId || !isUuid(customerId)) return;
     const timer = window.setInterval(() => {
-      void fetchRemotePortal(false);
-    }, 10000);
-    return () => window.clearInterval(timer);
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void fetchRemotePortal(false);
+      }
+    }, 8_000);
+    const onVisibleOrOnline = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void fetchRemotePortal(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibleOrOnline);
+    window.addEventListener('online', onVisibleOrOnline);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibleOrOnline);
+      window.removeEventListener('online', onVisibleOrOnline);
+    };
   }, [fetchRemotePortal, customerId, localCustomer]);
 
   const businessTitle = remotePortal?.organization?.name || general.businessName || 'Mi Tienda Principal';

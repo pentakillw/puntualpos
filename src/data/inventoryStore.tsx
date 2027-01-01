@@ -1615,7 +1615,7 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         void hydrate();
-      }, 450);
+      }, 180);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && dirtyWhileHidden) {
@@ -1627,17 +1627,30 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
     void hydrate();
 
+    let channelHadDisconnect = false;
     const channel = supabase
       .channel(`inv-${organizationId}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'products', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'branch_stock', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'product_prices', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'product_lots', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'product_recipes', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_transfers', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_adjustments', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'purchases', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'manufacturing_orders', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'categories', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'brands', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
-      .subscribe();
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'units', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          channelHadDisconnect = true;
+        } else if (status === 'SUBSCRIBED' && channelHadDisconnect) {
+          channelHadDisconnect = false;
+          scheduleHydrate();
+        }
+      });
 
     const unsubReconnect = onNetworkReconnect(scheduleHydrate);
 

@@ -1345,15 +1345,28 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       hydratedOrgIdRef.current = organizationId;
     };
 
+    let dirtyWhileHidden = false;
     const scheduleRefresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        dirtyWhileHidden = true;
+        return;
+      }
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         void refreshTables();
-      }, 300);
+      }, 180);
     };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && dirtyWhileHidden) {
+        dirtyWhileHidden = false;
+        scheduleRefresh();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
 
     void refreshTables();
 
+    let channelHadDisconnect = false;
     const channel = supabase
       .channel(`prefs-${organizationId}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'branches', filter: `organization_id=eq.${organizationId}` }, scheduleRefresh)
@@ -1363,13 +1376,21 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'sale_numbering_series', filter: `organization_id=eq.${organizationId}` }, scheduleRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'standalone_sellers', filter: `organization_id=eq.${organizationId}` }, scheduleRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'organization_members', filter: `organization_id=eq.${organizationId}` }, scheduleRefresh)
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          channelHadDisconnect = true;
+        } else if (status === 'SUBSCRIBED' && channelHadDisconnect) {
+          channelHadDisconnect = false;
+          scheduleRefresh();
+        }
+      });
 
     const unsubReconnect = onNetworkReconnect(scheduleRefresh);
 
     return () => {
       active = false;
       if (debounceTimer) clearTimeout(debounceTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
       unsubReconnect();
       void supabase?.removeChannel(channel);
     };

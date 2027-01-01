@@ -394,12 +394,39 @@ export function initSyncEngine() {
     notifyListeners();
   });
 
+  let lastHiddenAt = 0;
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      lastHiddenAt = Date.now();
+      return;
+    }
     if (document.visibilityState === 'visible' && navigator.onLine) {
+      const wasOffline = !isOnline;
       isOnline = true;
       void flushOutboxNow();
+      // Si la pestaña estuvo oculta >30s o venía offline (ej. suspensión / corte de Wi-Fi),
+      // disparar reconexión escalonada por si el navegador perdió el evento 'online'.
+      if (wasOffline || (lastHiddenAt > 0 && Date.now() - lastHiddenAt > 30_000)) {
+        for (const cb of reconnectCallbacks) {
+          try {
+            cb();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      lastHiddenAt = 0;
     }
   });
+
+  // Barrido periódico de seguridad (30s) por si el navegador pausó timers en modo ahorro de energía
+  window.setInterval(() => {
+    if (!isOnline || isDraining) return;
+    const now = Date.now();
+    if (currentItems.some((it) => it.status === 'pending' && it.nextRetryAt <= now)) {
+      void drainOutbox();
+    }
+  }, 30_000);
 
   // Avisar si el usuario intenta cerrar la pestaña mientras hay ventas/cambios en tránsito
   window.addEventListener('beforeunload', (e) => {
@@ -664,6 +691,8 @@ export async function drainOutbox(): Promise<void> {
 
 export async function flushOutboxNow(): Promise<void> {
   if (!isOnline) return;
+  const persisted = await idbGetAllOutbox();
+  currentItems = persisted;
   let touched = false;
   for (const item of currentItems) {
     if (item.status === 'pending' && (item.nextRetryAt > 0 || item.retries > 0)) {

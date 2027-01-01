@@ -249,6 +249,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const uid = session.user.id;
     const orgId = organization.id;
 
+    let channelHadDisconnect = false;
     const channel = supabase
       .channel(`auth-org-${orgId}-${uid}`)
       .on(
@@ -272,7 +273,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          channelHadDisconnect = true;
+        } else if (status === 'SUBSCRIBED' && channelHadDisconnect) {
+          channelHadDisconnect = false;
+          void loadAccountContext(uid);
+        }
+      });
 
     const unsubReconnect = onNetworkReconnect(() => {
       void loadAccountContext(uid);

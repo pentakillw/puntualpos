@@ -1117,7 +1117,7 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         void hydrate();
-      }, 450);
+      }, 180);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && dirtyWhileHidden) {
@@ -1129,6 +1129,7 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
 
     void hydrate();
 
+    let channelHadDisconnect = false;
     const channel = supabase
       .channel(`biz-${organizationId}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'sales', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
@@ -1142,7 +1143,14 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'promotions', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_methods', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'bank_accounts', filter: `organization_id=eq.${organizationId}` }, scheduleHydrate)
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          channelHadDisconnect = true;
+        } else if (status === 'SUBSCRIBED' && channelHadDisconnect) {
+          channelHadDisconnect = false;
+          scheduleHydrate();
+        }
+      });
 
     const unsubReconnect = onNetworkReconnect(scheduleHydrate);
 

@@ -184,14 +184,28 @@ export default function PublicStorePage() {
     [slug]
   );
 
-  // Sincronización inicial + actualización en tiempo real cada 20s del catálogo, precios y existencias
+  // Sincronización inicial + actualización en vivo cada 12s (solo si la pestaña está visible)
+  // y refresco inmediato al volver a la pestaña o recuperar internet
   useEffect(() => {
     void fetchRemoteCatalog(true);
     if (!slug) return;
     const timer = window.setInterval(() => {
-      void fetchRemoteCatalog(false);
-    }, 20000);
-    return () => window.clearInterval(timer);
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void fetchRemoteCatalog(false);
+      }
+    }, 12_000);
+    const onVisibleOrOnline = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void fetchRemoteCatalog(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibleOrOnline);
+    window.addEventListener('online', onVisibleOrOnline);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibleOrOnline);
+      window.removeEventListener('online', onVisibleOrOnline);
+    };
   }, [fetchRemoteCatalog, slug]);
 
   const products = remoteProducts ?? localProducts;
