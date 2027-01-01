@@ -1794,7 +1794,7 @@ export async function syncSaleCreate(orgId: string, sale: SaleRecord): Promise<s
 
 export async function syncSaleUpdate(orgId: string, sale: SaleRecord): Promise<SyncResult> {
   if (!supabase || !isUuid(sale.id)) return { ok: true };
-  const { error } = await supabase
+  const { data: updatedRows, error } = await supabase
     .from('sales')
     .update({
       customer_id: isUuid(sale.customerId) ? sale.customerId : null,
@@ -1815,10 +1815,14 @@ export async function syncSaleUpdate(orgId: string, sale: SaleRecord): Promise<S
       history: sale.history ?? [],
     })
     .eq('id', sale.id)
-    .eq('organization_id', orgId);
+    .eq('organization_id', orgId)
+    .select('id');
   if (error) {
     console.error('[PuntualPOS] Error actualizando venta en Supabase:', error);
     return { ok: false, error: error.message };
+  }
+  if (!updatedRows || updatedRows.length === 0) {
+    return { ok: false, error: 'La venta aún no existe en la nube; sincroniza primero la creación de la venta' };
   }
 
   const { error: delErr } = await supabase.from('sale_items').delete().eq('sale_id', sale.id);
