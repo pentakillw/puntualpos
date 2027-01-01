@@ -313,7 +313,7 @@ create table if not exists public.stock_movements (
   product_name text not null,
   branch_id uuid not null references public.branches(id) on delete cascade,
   reference text not null,
-  reference_type text not null check (reference_type in ('venta', 'compra', 'traspaso', 'conteo', 'entrada', 'salida', 'fabricacion')),
+  reference_type text not null check (reference_type in ('venta', 'compra', 'traspaso', 'conteo', 'entrada', 'salida', 'fabricacion', 'ajuste', 'devolucion', 'cancelacion')),
   previous_stock numeric(12,3) not null default 0,
   type text not null check (type in ('entrada', 'salida')),
   quantity numeric(12,3) not null,

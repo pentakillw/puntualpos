@@ -254,7 +254,7 @@ export interface StockMovement {
   productId: string;
   productName: string;
   reference: string;
-  referenceType: 'venta' | 'compra' | 'traspaso' | 'conteo' | 'entrada' | 'salida' | 'fabricacion';
+  referenceType: 'venta' | 'compra' | 'traspaso' | 'conteo' | 'entrada' | 'salida' | 'fabricacion' | 'ajuste' | 'devolucion' | 'cancelacion';
   previousStock: number;
   type: 'entrada' | 'salida';
   quantity: number; // positivo para entrada, negativo para salida
