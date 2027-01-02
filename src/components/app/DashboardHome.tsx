@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowDownRight,
@@ -223,21 +223,43 @@ interface DashboardHomeProps {
 export function DashboardHome({ tasks, onToggleTask, onDismissTask, onQuickAction }: DashboardHomeProps) {
   const { isAuthenticated } = useAuth();
   const { products, purchases } = useInventory();
-  const { sales, moneyMovements, invoices } = useBusiness();
-  const { activeUser, activeBranchName, registers } = usePreferences();
+  const { sales, moneyMovements, invoices, getActiveShift } = useBusiness();
+  const { activeUser, activeBranchName, registers, resolvedActiveRegisterName, cashSecurity, hasPermission } = usePreferences();
   const [range, setRange] = useState<Range>('hoy');
   const [resolved, setResolved] = useState<string[]>([]);
 
+  // Atajos de teclado reales para F3, F4, F6 y F8 (F2 ya está en AppShell)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target as HTMLElement | null)?.isContentEditable) {
+        return;
+      }
+      if (e.key === 'F3') { e.preventDefault(); onQuickAction('Nueva Compra'); }
+      else if (e.key === 'F4') { e.preventDefault(); onQuickAction('Crear Producto'); }
+      else if (e.key === 'F6') { e.preventDefault(); onQuickAction('Nueva Factura'); }
+      else if (e.key === 'F8') { e.preventDefault(); onQuickAction('Corte de Caja'); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onQuickAction]);
+
   const activeRegisterName =
+    resolvedActiveRegisterName ||
     registers.find((r) => r.branchName === activeBranchName && r.isDefault)?.name ||
     registers.find((r) => r.branchName === activeBranchName)?.name ||
     'Caja Principal';
+  const activeShift = getActiveShift(activeBranchName as BranchName, activeRegisterName);
+  const hideExpectedCash = cashSecurity.blindCashCut && activeUser?.role === 'limitado';
+  const canSeeProfit = hasPermission('reportes.finanzas') || hasPermission('productos.ver_costo');
   const activeCashierName = activeUser
     ? `${activeUser.firstName} ${activeUser.lastName}`.trim()
     : sessionStorage.getItem('puntual_user_name') || 'Usuario';
 
-  // Caja en vivo desde moneyMovements abiertos (sin cutId)
-  const openMovs = moneyMovements.filter((m) => !m.cutId);
+  // Caja en vivo filtrada por sucursal y caja activa (sin mezclar otras sucursales)
+  const openMovs = moneyMovements.filter(
+    (m) => !m.cutId && m.branch === activeBranchName && m.register === activeRegisterName
+  );
   const liveCashInDrawer = round2(
     openMovs.filter((m) => m.method === 'Efectivo').reduce((s, m) => s + m.amount, 0)
   );
@@ -273,6 +295,36 @@ export function DashboardHome({ tasks, onToggleTask, onDismissTask, onQuickActio
   const payableTotal = round2(
     payablePurchases.reduce((acc, p) => acc + Math.max(0, p.total - p.paidAmount), 0)
   );
+  const netProjectedCashflow = round2(receivableTotal - payableTotal);
+  const nowMs = Date.now();
+  const dayMs = 1000 * 60 * 60 * 24;
+  const agingBuckets = useMemo(() => {
+    let overdue = 0;
+    let d0_7 = 0;
+    let d8_30 = 0;
+    let over30 = 0;
+    for (const s of sales) {
+      const rem = Math.max(0, s.total - s.paidAmount);
+      if (rem <= 0) continue;
+      if (!s.dueDate) {
+        d0_7 += rem;
+        continue;
+      }
+      const diffDays = Math.ceil((new Date(s.dueDate).getTime() - nowMs) / dayMs);
+      if (diffDays < 0) overdue += rem;
+      else if (diffDays <= 7) d0_7 += rem;
+      else if (diffDays <= 30) d8_30 += rem;
+      else over30 += rem;
+    }
+    const sum = Math.max(1, overdue + d0_7 + d8_30 + over30);
+    return {
+      overduePct: Math.round((overdue / sum) * 100),
+      d0_7Pct: Math.round((d0_7 / sum) * 100),
+      d8_30Pct: Math.round((d8_30 / sum) * 100),
+      over30Pct: Math.round((over30 / sum) * 100),
+      hasData: overdue + d0_7 + d8_30 + over30 > 0,
+    };
+  }, [sales, nowMs]);
 
   // Top productos reales desde ventas del tenant (o catálogo demo solo en landing sin sesión)
   const effectiveTopProducts = useMemo(() => {
@@ -564,8 +616,12 @@ export function DashboardHome({ tasks, onToggleTask, onDismissTask, onQuickActio
                   <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
                     <Sparkles className="h-3 w-3" /> Ganancia real
                   </p>
-                  <p className="font-display text-lg font-extrabold tabular-nums mt-1">{mxn(pulse.profit)}</p>
-                  <p className="text-[10px] text-emerald-200/70 tabular-nums">{margin.toFixed(1)}% margen neto</p>
+                  <p className="font-display text-lg font-extrabold tabular-nums mt-1">
+                    {canSeeProfit ? mxn(pulse.profit) : '••••'}
+                  </p>
+                  <p className="text-[10px] text-emerald-200/70 tabular-nums">
+                    {canSeeProfit ? `${margin.toFixed(1)}% margen neto` : 'Restringido por rol'}
+                  </p>
                 </div>
                 <div className="rounded-2xl bg-white/5 ring-1 ring-white/10 p-3">
                   <p className="text-[10px] font-semibold uppercase tracking-wider text-carbon-400">Tickets</p>
@@ -672,14 +728,28 @@ export function DashboardHome({ tasks, onToggleTask, onDismissTask, onQuickActio
               <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-carbon-400">Caja en vivo</p>
               <p className="text-sm font-bold text-carbon-950 mt-0.5">{activeRegisterName} · {activeBranchName}</p>
             </div>
-            <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" /> Abierta
+            <span
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[10px] font-bold ${
+                activeShift ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${activeShift ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`}
+              />{' '}
+              {activeShift ? 'Abierta' : 'Sin turno'}
             </span>
           </div>
 
           <div className="mt-5">
             <p className="text-xs text-carbon-500">Efectivo esperado en cajón</p>
-            <p className="font-display text-3xl font-extrabold text-carbon-950 tabular-nums mt-0.5">{mxn(liveCashInDrawer, 2)}</p>
+            <p className="font-display text-3xl font-extrabold text-carbon-950 tabular-nums mt-0.5">
+              {hideExpectedCash ? '••••••' : mxn(liveCashInDrawer, 2)}
+            </p>
+            {hideExpectedCash && (
+              <p className="text-[10px] text-amber-600 font-semibold mt-0.5">
+                Oculto por Corte Ciego (Seguridad de Caja)
+              </p>
+            )}
           </div>
 
           <div className="mt-4 space-y-2.5">
@@ -1024,10 +1094,16 @@ export function DashboardHome({ tasks, onToggleTask, onDismissTask, onQuickActio
           {/* Línea de tiempo de vencimientos */}
           <div className="mt-5">
             <div className="flex h-2.5 rounded-full overflow-hidden bg-carbon-100">
-              <div className="bg-rose-500" style={{ width: '6%' }} title="Vencido" />
-              <div className="bg-emerald-500" style={{ width: '44%' }} title="0–7 días" />
-              <div className="bg-emerald-300" style={{ width: '32%' }} title="8–30 días" />
-              <div className="bg-carbon-300" style={{ width: '18%' }} title="+30 días" />
+              {agingBuckets.hasData ? (
+                <>
+                  <div className="bg-rose-500" style={{ width: `${agingBuckets.overduePct}%` }} title={`Vencido (${agingBuckets.overduePct}%)`} />
+                  <div className="bg-emerald-500" style={{ width: `${agingBuckets.d0_7Pct}%` }} title={`0–7 días (${agingBuckets.d0_7Pct}%)`} />
+                  <div className="bg-emerald-300" style={{ width: `${agingBuckets.d8_30Pct}%` }} title={`8–30 días (${agingBuckets.d8_30Pct}%)`} />
+                  <div className="bg-carbon-300" style={{ width: `${agingBuckets.over30Pct}%` }} title={`+30 días (${agingBuckets.over30Pct}%)`} />
+                </>
+              ) : (
+                <div className="bg-emerald-200 w-full" title="Sin cartera pendiente" />
+              )}
             </div>
             <div className="mt-2 grid grid-cols-4 text-[10px] text-carbon-500">
               <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-rose-500" />Vencido</span>
@@ -1039,7 +1115,9 @@ export function DashboardHome({ tasks, onToggleTask, onDismissTask, onQuickActio
 
           <div className="mt-5 pt-4 border-t border-carbon-100 flex items-center justify-between">
             <span className="text-xs text-carbon-500">Saldo neto proyectado</span>
-            <span className="text-sm font-extrabold text-emerald-700 tabular-nums">+{mxn(645)}</span>
+            <span className={`text-sm font-extrabold tabular-nums ${netProjectedCashflow >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+              {netProjectedCashflow >= 0 ? `+${mxn(netProjectedCashflow, 2)}` : mxn(netProjectedCashflow, 2)}
+            </span>
           </div>
         </section>
       </div>

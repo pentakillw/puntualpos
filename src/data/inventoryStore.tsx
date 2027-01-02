@@ -1862,13 +1862,35 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
   const deleteProduct: InventoryContextValue['deleteProduct'] = (id) => {
     pendingDeleteIdsRef.current.add(id);
-    setState((prev) => ({
-      ...prev,
-      products: prev.products.filter((p) => p.id !== id),
-    }));
+    const affectedParents: InventoryProduct[] = [];
+    setState((prev) => {
+      const cleanedProducts = prev.products
+        .filter((p) => p.id !== id)
+        .map((p) => {
+          const hadKitRef = Boolean(p.kitItems?.some((k) => k.productId === id));
+          const hadRecipeRef = Boolean(p.manufacturingRecipe?.some((r) => r.productId === id));
+          if (!hadKitRef && !hadRecipeRef) return p;
+          const nextProd: InventoryProduct = {
+            ...p,
+            kitItems: hadKitRef ? p.kitItems?.filter((k) => k.productId !== id) : p.kitItems,
+            manufacturingRecipe: hadRecipeRef
+              ? p.manufacturingRecipe?.filter((r) => r.productId !== id)
+              : p.manufacturingRecipe,
+          };
+          affectedParents.push(nextProd);
+          return nextProd;
+        });
+      return {
+        ...prev,
+        products: cleanedProducts,
+      };
+    });
     if (organizationId) {
       const orgId = organizationId;
       const ind = (organization?.active_industry as IndustrySlug | undefined) ?? 'abarrotes';
+      for (const parent of affectedParents) {
+        void queueProductUpsert(orgId, parent, false, false);
+      }
       void syncProductDelete(orgId, id).then((res) => {
         pendingDeleteIdsRef.current.delete(id);
         if (!res.ok) {
@@ -2431,12 +2453,14 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
       let movements = prev.movements;
       const labelKind = target.kind === 'conteo' ? 'Conteo' : target.kind === 'entrada' ? 'Entrada' : 'Salida';
       for (const it of target.items) {
+        const liveProd = products.find((p) => p.id === it.productId);
+        const liveSystemQty = liveProd ? getProductTotalStock(liveProd, target.branch) : it.systemQty;
         const delta =
           target.kind === 'entrada'
             ? it.deltaOrCountedQty
             : target.kind === 'salida'
               ? -it.deltaOrCountedQty
-              : it.deltaOrCountedQty - it.systemQty;
+              : it.deltaOrCountedQty - liveSystemQty;
         const res = applyStockDelta(
           products,
           movements,
@@ -2964,8 +2988,11 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     setState((prev) => {
       let products = prev.products;
       let movements = prev.movements;
+      const costUpdatedProducts: InventoryProduct[] = [];
       if (applyStockNow && created.kind === 'compra') {
         for (const it of created.items) {
+          const prevProd = products.find((p) => p.id === it.productId);
+          const prevTotalQty = prevProd ? Math.max(0, getProductTotalStock(prevProd)) : 0;
           const res = applyStockDelta(
             products,
             movements,
@@ -2977,6 +3004,17 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           );
           products = res.products;
           movements = res.movements;
+          // Recalcular costo promedio ponderado al crear compra confirmada
+          if (it.unitCost > 0 && it.quantity > 0) {
+            products = products.map((p) => {
+              if (p.id !== it.productId) return p;
+              const denom = prevTotalQty + it.quantity;
+              const newCost = denom > 0 ? round2((prevTotalQty * p.cost + it.quantity * it.unitCost) / denom) : round2(it.unitCost);
+              const updatedProd = { ...p, cost: newCost };
+              costUpdatedProducts.push(updatedProd);
+              return updatedProd;
+            });
+          }
         }
       }
       if (organizationId) {
@@ -2999,6 +3037,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
               },
               `Entrada Compra ${code}`
             );
+            for (const cp of costUpdatedProducts) {
+              void queueProductUpsert(organizationId, cp, false, false);
+            }
           }
         })();
       }
@@ -3022,6 +3063,8 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
 
       if (confirmStockNow && target.status === 'borrador' && merged.kind === 'compra') {
         for (const it of merged.items) {
+          const prevProd = products.find((p) => p.id === it.productId);
+          const prevTotalQty = prevProd ? Math.max(0, getProductTotalStock(prevProd)) : 0;
           const res = applyStockDelta(
             products,
             movements,
@@ -3033,11 +3076,26 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
           );
           products = res.products;
           movements = res.movements;
+          // Recalcular costo promedio ponderado al confirmar compra
+          if (it.unitCost > 0 && it.quantity > 0) {
+            products = products.map((p) => {
+              if (p.id !== it.productId) return p;
+              const denom = prevTotalQty + it.quantity;
+              const newCost = denom > 0 ? round2((prevTotalQty * p.cost + it.quantity * it.unitCost) / denom) : round2(it.unitCost);
+              return { ...p, cost: newCost };
+            });
+          }
         }
       }
 
       if (organizationId) {
         void queuePurchaseUpsert(organizationId, merged);
+        // Sincronizar pagos nuevos agregados al confirmar borrador
+        const prevPayIds = new Set(target.payments.map((p) => p.id));
+        const newPayments = merged.payments.filter((p) => !prevPayIds.has(p.id));
+        for (const np of newPayments) {
+          void syncPurchasePaymentInsert(merged.id, np, merged.paidAmount, merged.status);
+        }
         if (confirmStockNow && target.status === 'borrador' && merged.kind === 'compra') {
           void queueAtomicStockDelta(
             organizationId,
@@ -3199,6 +3257,28 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
             allowNegativeStock
           );
           products = res.products;
+          // Descuento FEFO local de lotes cuando el producto maneja lotes y se descuenta stock
+          if (mode === 'deduct' && prod.trackLots && prod.lots && prod.lots.length > 0) {
+            products = products.map((p) => {
+              if (p.id !== it.productId || !p.lots?.length) return p;
+              let rem = it.quantity;
+              const sorted = [...p.lots].sort((a, b) => {
+                const aMatch = a.branch === branch ? 0 : 1;
+                const bMatch = b.branch === branch ? 0 : 1;
+                if (aMatch !== bMatch) return aMatch - bMatch;
+                const aExp = a.expiresAt ? new Date(a.expiresAt).getTime() : Number.MAX_SAFE_INTEGER;
+                const bExp = b.expiresAt ? new Date(b.expiresAt).getTime() : Number.MAX_SAFE_INTEGER;
+                return aExp - bExp;
+              });
+              const updatedLots = sorted.map((lot) => {
+                if (rem <= 0 || lot.branch !== branch || lot.quantity <= 0) return lot;
+                const take = Math.min(rem, lot.quantity);
+                rem = round2(rem - take);
+                return { ...lot, quantity: round2(Math.max(0, lot.quantity - take)) };
+              });
+              return { ...p, lots: updatedLots };
+            });
+          }
           movements = res.movements;
         }
       }

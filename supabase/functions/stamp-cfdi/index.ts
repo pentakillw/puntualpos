@@ -270,7 +270,27 @@ Deno.serve(async (req) => {
             },
           ];
 
-    const pacPayload = {
+    // Evitar doble timbrado real en SAT si alguna venta ya tiene invoice_id
+    if (Array.isArray(saleIds) && saleIds.length > 0) {
+      const { data: alreadyInvoiced } = await adminClient
+        .from('sales')
+        .select('id, number, invoice_id')
+        .eq('organization_id', organizationId)
+        .in('id', saleIds)
+        .not('invoice_id', 'is', null);
+      if (alreadyInvoiced && alreadyInvoiced.length > 0) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            error: `INVOICE_ALREADY_EXISTS: La venta #${alreadyInvoiced[0].number} ya cuenta con una factura activa.`,
+          }),
+          { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
+    const nowDate = new Date();
+    const pacPayload: Record<string, unknown> = {
       customer: {
         legal_name: billing.razonSocial || customerName || 'PUBLICO EN GENERAL',
         tax_id: (billing.rfc || customerRfc || 'XAXX010101000').toUpperCase(),
@@ -285,6 +305,15 @@ Deno.serve(async (req) => {
       payment_form: mapSatPaymentForm(paymentMethod),
       payment_method: paymentMethod.toLowerCase().includes('crédito') ? 'PPD' : 'PUE',
     };
+
+    // Nodo obligatorio CFDI 4.0 para Factura Global
+    if (type === 'Global') {
+      pacPayload.global = {
+        periodicity: 'month',
+        months: String(nowDate.getMonth() + 1).padStart(2, '0'),
+        year: nowDate.getFullYear(),
+      };
+    }
 
     const pacRes = await fetch('https://www.facturapi.io/v2/invoices', {
       method: 'POST',

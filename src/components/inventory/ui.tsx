@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useTenantBranches } from '../../data/preferencesStore';
+import { parseCsvLine, renderCode128Svg } from '../../lib/barcodeSvg';
 import {
   computeMarginAndProfit,
   downloadCsv,
@@ -673,24 +674,38 @@ export function LabelPrintWizardModal({
           ? 'Hoja Carta · 10 filas × 3 columnas'
           : 'Hoja Carta · 10 filas × 4 columnas';
 
-    const cols = method === 'letter' ? (letterSize === 'large_10x3' ? 3 : 4) : 2;
+    const cols = method === 'letter' ? (letterSize === 'large_10x3' ? 3 : 4) : 1;
+    const rollW = rollSize === '50x30' ? 50 : rollSize === '63x22' ? 63 : Math.max(25, Number(customW) || 50);
+    const rollH = rollSize === '50x30' ? 30 : rollSize === '63x22' ? 22 : Math.max(15, Number(customH) || 30);
+    const pageCss =
+      method === 'printer'
+        ? `<style>@page{size:${rollW}mm ${rollH}mm;margin:1.5mm;} body{margin:0;padding:0;}</style>`
+        : `<style>@page{size:letter;margin:8mm;}</style>`;
+
     const labelsHtml = targetProducts
       .flatMap((p) => Array.from({ length: copies }, () => p))
-      .map(
-        (p) => `
-      <div style="border:1px dashed #cbcbc7;border-radius:8px;padding:10px;text-align:center;break-inside:avoid;">
-        <div style="font-weight:700;font-size:12px;margin-bottom:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${p.name}</div>
-        <div style="font-family:monospace;letter-spacing:2px;font-size:18px;font-weight:900;margin:4px 0;">|||| ||| || ||||</div>
-        <div style="font-family:monospace;font-size:10px;color:#52524e;">${p.barcode || p.sku || p.id}</div>
-        ${showPrice ? `<div style="font-weight:800;font-size:14px;margin-top:4px;">${formatMXN(getProductPublicPrice(p))}</div>` : ''}
-      </div>`
-      )
+      .map((p) => {
+        const codeValue = p.barcode || p.sku || p.id.slice(0, 12);
+        const svg = renderCode128Svg(codeValue, { height: method === 'printer' ? 28 : 34, barWidth: 1.3 });
+        const boxStyle =
+          method === 'printer'
+            ? `width:${rollW - 3}mm;min-height:${rollH - 3}mm;padding:2mm;text-align:center;page-break-after:always;box-sizing:border-box;`
+            : `border:1px dashed #cbcbc7;border-radius:8px;padding:10px;text-align:center;break-inside:avoid;`;
+        return `
+      <div style="${boxStyle}">
+        <div style="font-weight:700;font-size:11px;margin-bottom:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${p.name}</div>
+        <div style="margin:3px auto;">${svg}</div>
+        <div style="font-family:monospace;font-size:9px;color:#3f3f46;margin-top:2px;">${codeValue}</div>
+        ${showPrice ? `<div style="font-weight:800;font-size:13px;margin-top:3px;">${formatMXN(getProductPublicPrice(p))}</div>` : ''}
+      </div>`;
+      })
       .join('');
 
     openPrintableDocument(
       `Etiquetas de Productos (${sizeDesc})`,
-      `<p class="muted">Formato: <strong>${sizeDesc}</strong> · ${targetProducts.length} productos × ${copies} copia(s)</p>
-       <div style="display:grid;grid-template-columns:repeat(${cols},1fr);gap:10px;margin-top:12px;">${labelsHtml}</div>`
+      `${pageCss}
+       ${method === 'letter' ? `<p class="muted">Formato: <strong>${sizeDesc}</strong> · ${targetProducts.length} productos × ${copies} copia(s)</p>` : ''}
+       <div style="${method === 'printer' ? 'display:block;' : `display:grid;grid-template-columns:repeat(${cols},1fr);gap:10px;margin-top:12px;`}">${labelsHtml}</div>`
     );
     onClose();
   };
@@ -964,9 +979,12 @@ export function LabelPrintWizardModal({
                 className="rounded-xl border border-dashed border-carbon-300 bg-white p-3 text-center shadow-xs"
               >
                 <p className="text-[11px] font-bold text-carbon-900 truncate">{p.name}</p>
-                <div className="my-1.5 flex items-center justify-center gap-0.5 text-carbon-950 font-mono text-base font-black tracking-widest">
-                  |||| || ||||
-                </div>
+                <div
+                  className="my-1.5 flex items-center justify-center px-1"
+                  dangerouslySetInnerHTML={{
+                    __html: renderCode128Svg(p.barcode || p.sku || p.id.slice(0, 12), { height: 28, barWidth: 1.2 }),
+                  }}
+                />
                 <p className="text-[10px] font-mono text-carbon-500">{p.barcode || p.sku || 'SIN-COD'}</p>
                 {showPrice && (
                   <p className="text-xs font-extrabold text-carbon-950 mt-1 tabular-nums">
@@ -1118,7 +1136,7 @@ export function ImportProductsModal({
   onOpenExport: () => void;
   onImported: (msg: string) => void;
 }) {
-  const { addProduct } = useInventory();
+  const { products, addProduct, updateProduct } = useInventory();
   const { branchList, defaultBranch } = useTenantBranches();
   const [step, setStep] = useState<'options' | 'upload'>('options');
   const [fileName, setFileName] = useState('');
@@ -1160,7 +1178,7 @@ export function ImportProductsModal({
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean);
-      const dataRows = lines.slice(1).map((l) => l.split(',').map((c) => c.replace(/^"|"$/g, '').trim()));
+      const dataRows = lines.slice(1).map((l) => parseCsvLine(l));
       setPendingRows(dataRows);
       setParsedCount(dataRows.length);
     };
@@ -1168,19 +1186,42 @@ export function ImportProductsModal({
   };
 
   const confirmImport = () => {
-    const rows = pendingRows.length > 0 ? pendingRows : [['Producto Importado Demo', 'IMP-001', '7509988776655', 'Abarrotes', '25', '45', '20']];
+    if (pendingRows.length === 0) {
+      onImported('Selecciona un archivo CSV con al menos un producto para importar.');
+      return;
+    }
     let created = 0;
-    for (const r of rows) {
+    let updated = 0;
+    for (const r of pendingRows) {
       const name = r[0];
       if (!name) continue;
-      const cost = Number(r[r.length - 3]) || 20;
-      const price = Number(r[r.length - 2]) || 35;
+      const skuVal = r[1] || `SKU-${Date.now().toString().slice(-4)}-${created}`;
+      const barcodeVal = r[2] || '';
+      const cost = Number(r[r.length - 3]) || 0;
+      const price = Number(r[r.length - 2]) || 0;
       const qty = Number(r[r.length - 1]) || 0;
+      const existing = products.find(
+        (p) =>
+          (skuVal && p.sku && p.sku.toLowerCase() === skuVal.toLowerCase()) ||
+          (barcodeVal && p.barcode && p.barcode === barcodeVal)
+      );
+      if (existing) {
+        updateProduct(existing.id, {
+          name,
+          cost: cost > 0 ? cost : existing.cost,
+          priceLists:
+            price > 0
+              ? existing.priceLists.map((pl, idx) => (idx === 0 ? { ...pl, price } : pl))
+              : existing.priceLists,
+        });
+        updated++;
+        continue;
+      }
       addProduct({
         type: 'producto',
         name,
-        sku: r[1] || `SKU-${Date.now().toString().slice(-4)}`,
-        barcode: r[2] || '',
+        sku: skuVal,
+        barcode: barcodeVal,
         category: r[3] || 'General',
         brand: 'Sin marca',
         unit: 'Unidad',
@@ -1206,7 +1247,9 @@ export function ImportProductsModal({
       });
       created++;
     }
-    onImported(`Se importaron ${created} producto(s) correctamente a tu catálogo.`);
+    onImported(
+      `Importación completada: ${created} producto(s) creado(s)${updated > 0 ? ` y ${updated} actualizado(s)` : ''}.`
+    );
     onClose();
   };
 

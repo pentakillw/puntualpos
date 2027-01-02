@@ -968,7 +968,13 @@ export default function PublicStorePage() {
 
               <button
                 type="button"
-                disabled={!buyerName.trim() || !buyerPhone.trim() || cart.length === 0 || submittingOrder}
+                disabled={
+                  !buyerName.trim() ||
+                  !buyerPhone.trim() ||
+                  (effectiveDeliveryMethod === 'Envío a Domicilio' && !buyerAddress.trim()) ||
+                  cart.length === 0 ||
+                  submittingOrder
+                }
                 onClick={() => void handlePlaceOrder()}
                 className="w-full py-3 rounded-xl bg-carbon-950 text-white text-sm font-bold hover:bg-emerald-600 disabled:opacity-40 cursor-pointer inline-flex items-center justify-center gap-2"
               >

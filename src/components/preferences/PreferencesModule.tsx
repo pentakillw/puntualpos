@@ -107,15 +107,30 @@ const PREF_NAV_ITEMS: PrefNavItem[] = [
   { id: 'suscripcion', label: 'Mi Suscripción', icon: Rocket },
 ];
 
+import { usePreferences } from '../../data/preferencesStore';
+
 interface PreferencesModuleProps {
   initialTab?: PreferencesTabId;
   onNotify: (msg: string) => void;
 }
 
 export function PreferencesModule({ initialTab = 'general', onNotify }: PreferencesModuleProps) {
+  const { activeUser } = usePreferences();
   const [activeTab, setActiveTab] = useState<PreferencesTabId>(initialTab);
   const [editBranchId, setEditBranchId] = useState<string | undefined>(undefined);
   const [navSearch, setNavSearch] = useState('');
+
+  if (activeUser?.role === 'limitado') {
+    return (
+      <div className="max-w-lg mx-auto my-12 rounded-3xl bg-white border border-carbon-200 p-8 text-center space-y-3 shadow-sm">
+        <ShieldCheck className="h-10 w-10 text-amber-500 mx-auto" />
+        <h2 className="font-display text-lg font-extrabold text-carbon-950">Acceso restringido a Preferencias</h2>
+        <p className="text-xs text-carbon-600 leading-relaxed">
+          Solo los usuarios con rol <strong>Propietario</strong> o <strong>Administrador</strong> pueden ver y modificar la configuración del negocio, seguridad de caja, sucursales, facturación o precios.
+        </p>
+      </div>
+    );
+  }
 
   const handleNavigateTab = (tabId: string, payload?: { editBranchId?: string }) => {
     setEditBranchId(payload?.editBranchId);

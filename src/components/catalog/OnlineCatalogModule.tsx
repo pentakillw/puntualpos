@@ -22,7 +22,9 @@ export function OnlineCatalogModule({ onNotify }: { onNotify: (msg: string) => v
   const { organization } = useAuth();
   const { products } = useInventory();
   const { catalogConfig, updateCatalogConfig } = useBusiness();
-  const { general, productPrefs } = usePreferences();
+  const { general, productPrefs, hasPermission } = usePreferences();
+  const canToggleCatalog = hasPermission('catalogo.activar');
+  const canEditPayments = hasPermission('catalogo.pagos_entregas');
 
   const effectiveTitle =
     catalogConfig.title && catalogConfig.title !== 'Mi Tienda Principal'
@@ -50,6 +52,10 @@ export function OnlineCatalogModule({ onNotify }: { onNotify: (msg: string) => v
   const storeUrl = `${window.location.origin}${storePath}`;
 
   const togglePayment = (key: keyof typeof catalogConfig.paymentMethods) => {
+    if (!canEditPayments) {
+      onNotify('No tienes permiso para modificar los medios de pago del catálogo.');
+      return;
+    }
     updateCatalogConfig({
       paymentMethods: {
         ...catalogConfig.paymentMethods,
@@ -119,8 +125,12 @@ export function OnlineCatalogModule({ onNotify }: { onNotify: (msg: string) => v
             </div>
             <button
               type="button"
-              onClick={() => updateCatalogConfig({ enabled: !catalogConfig.enabled })}
-              className={`h-6 w-11 rounded-full transition-colors p-0.5 cursor-pointer ${
+              disabled={!canToggleCatalog}
+              onClick={() => {
+                if (!canToggleCatalog) return;
+                updateCatalogConfig({ enabled: !catalogConfig.enabled });
+              }}
+              className={`h-6 w-11 rounded-full transition-colors p-0.5 cursor-pointer disabled:opacity-40 ${
                 catalogConfig.enabled ? 'bg-emerald-500' : 'bg-carbon-200'
               }`}
             >
@@ -332,7 +342,7 @@ export function OnlineCatalogModule({ onNotify }: { onNotify: (msg: string) => v
               updateCatalogConfig({
                 title: titleDraft.trim() || 'Descubre nuestra colección',
                 subtitle: subtitleDraft.trim(),
-                whatsappPhone: waDraft.replace(/\D/g, '') || '525556609283',
+                whatsappPhone: waDraft.replace(/\D/g, ''),
                 bannerColor: bannerDraft,
               });
               setCustomizeOpen(false);

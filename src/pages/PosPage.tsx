@@ -537,31 +537,55 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
 
   const subtotal = activeTab.items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
 
-  // Evaluar promociones automáticas activas de businessStore
+  // Evaluar promociones automáticas activas de businessStore (incluye fechas, días, listas, 2x1/3x2 y avanzadas)
   const { autoPromoDiscount, appliedPromoTitles } = useMemo(() => {
+    if (!hasPermission('ventas.pos.promociones')) {
+      return { autoPromoDiscount: 0, appliedPromoTitles: [] as string[] };
+    }
     let promoDisc = 0;
     const titles: string[] = [];
-    const activeAutoPromos = promotions.filter(
-      (pr) =>
-        pr.status === 'activa' &&
-        pr.applyMode === 'automatico' &&
-        (!pr.limitBranches || !pr.branches?.length || pr.branches.includes(effectiveBranch)) &&
-        (!pr.limitClients ||
-          (pr.clientScope === 'registered' && Boolean(activeTab.customer)) ||
-          (pr.clientScope === 'specific' && Boolean(activeTab.customer && pr.clientIds?.includes(activeTab.customer.id))))
-    );
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const weekdayNames = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+    const todayWeekday = weekdayNames[new Date().getDay()];
+    const activeCust = activeTab.customer
+      ? businessCustomers.find((c) => c.id === activeTab.customer!.id)
+      : undefined;
+    const activePriceList = activeCust?.priceList || activeBranchObj?.defaultPriceList || 'Público';
+
+    const activeAutoPromos = promotions.filter((pr) => {
+      if (pr.status !== 'activa' || pr.applyMode !== 'automatico') return false;
+      if (pr.limitDates) {
+        if (pr.startDate && todayIso < pr.startDate) return false;
+        if (pr.endDate && todayIso > pr.endDate) return false;
+      }
+      if (pr.limitWeekdays && pr.weekdays?.length && !pr.weekdays.includes(todayWeekday)) return false;
+      if (pr.limitPriceLists && pr.priceLists?.length && !pr.priceLists.includes(activePriceList)) return false;
+      if (pr.limitBranches && pr.branches?.length && !pr.branches.includes(effectiveBranch)) return false;
+      if (pr.limitClients) {
+        if (pr.clientScope === 'registered' && !activeTab.customer) return false;
+        if (pr.clientScope === 'specific' && (!activeTab.customer || !pr.clientIds?.includes(activeTab.customer.id))) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const matchesTarget = (pr: (typeof activeAutoPromos)[number], it: (typeof activeTab.items)[number]) => {
+      const invP = inventoryProducts.find((p) => p.id === it.productId);
+      const targets = pr.targetIds ?? [];
+      return (
+        targets.length === 0 ||
+        (pr.appliesTo === 'products' && Boolean(it.productId && targets.includes(it.productId))) ||
+        (pr.appliesTo === 'categories' && Boolean(invP && targets.includes(invP.category))) ||
+        (pr.appliesTo === 'brands' && Boolean(invP && targets.includes(invP.brand)))
+      );
+    };
+
     for (const pr of activeAutoPromos) {
       if (pr.type === 'product_discount' && pr.discountValue) {
         let matched = 0;
         for (const it of activeTab.items) {
-          const invP = inventoryProducts.find((p) => p.id === it.productId);
-          const targets = pr.targetIds ?? [];
-          const hit =
-            targets.length === 0 ||
-            (pr.appliesTo === 'products' && Boolean(it.productId && targets.includes(it.productId))) ||
-            (pr.appliesTo === 'categories' && Boolean(invP && targets.includes(invP.category))) ||
-            (pr.appliesTo === 'brands' && Boolean(invP && targets.includes(invP.brand)));
-          if (hit) {
+          if (matchesTarget(pr, it)) {
             const lineTotal = it.unitPrice * it.quantity;
             matched +=
               pr.discountKind === 'amount'
@@ -584,10 +608,55 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
             titles.push(pr.title);
           }
         }
+      } else if (pr.type === 'bxgy_simple') {
+        const ruleMap: Record<string, { group: number; free: number }> = {
+          '2x1': { group: 2, free: 1 },
+          '3x2': { group: 3, free: 1 },
+          '4x3': { group: 4, free: 1 },
+        };
+        const rule = ruleMap[pr.bundleRule || '2x1'] ?? { group: 2, free: 1 };
+        let matched = 0;
+        for (const it of activeTab.items) {
+          if (matchesTarget(pr, it) && it.quantity >= rule.group) {
+            const freeUnits = Math.floor(it.quantity / rule.group) * rule.free;
+            matched += freeUnits * it.unitPrice;
+          }
+        }
+        if (matched > 0) {
+          promoDisc += matched;
+          titles.push(pr.title);
+        }
+      } else if (pr.type === 'advanced' && pr.buyQty && pr.getQty) {
+        const totalMatchingQty = activeTab.items
+          .filter((it) => matchesTarget(pr, it))
+          .reduce((s, it) => s + it.quantity, 0);
+        const triggers = Math.floor(totalMatchingQty / Math.max(1, pr.buyQty));
+        if (triggers > 0) {
+          const eligibleUnits = triggers * pr.getQty;
+          const matchingItems = activeTab.items
+            .filter((it) => matchesTarget(pr, it))
+            .sort((a, b) => a.unitPrice - b.unitPrice);
+          let rem = eligibleUnits;
+          let matched = 0;
+          for (const it of matchingItems) {
+            if (rem <= 0) break;
+            const take = Math.min(rem, it.quantity);
+            const pct = pr.discountValue ? pr.discountValue : 100;
+            matched +=
+              pr.discountKind === 'amount'
+                ? Math.min(take * it.unitPrice, take * pct)
+                : take * it.unitPrice * (pct / 100);
+            rem -= take;
+          }
+          if (matched > 0) {
+            promoDisc += matched;
+            titles.push(pr.title);
+          }
+        }
       }
     }
     return { autoPromoDiscount: round2(Math.min(subtotal, promoDisc)), appliedPromoTitles: titles };
-  }, [promotions, activeTab.items, activeTab.customer, effectiveBranch, inventoryProducts, subtotal]);
+  }, [promotions, activeTab.items, activeTab.customer, effectiveBranch, inventoryProducts, subtotal, businessCustomers, activeBranchObj, hasPermission]);
 
   const manualDiscountAmount = subtotal * (activeTab.discountPercent / 100);
   const discountAmount = round2(Math.min(subtotal, manualDiscountAmount + autoPromoDiscount));
@@ -857,15 +926,17 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
         ? activeUser.maxDiscountPercent
         : cashSecurity.maxCashierDiscountPercent;
 
-    // Verificar margen mínimo si está habilitado en Preferencias -> Ventas
+    // Verificar margen mínimo si está habilitado en Preferencias -> Ventas (incluyendo autoPromoDiscount acumulado)
+    const promoPctEquiv = subtotal > 0 ? (autoPromoDiscount / subtotal) * 100 : 0;
+    const effectiveDiscountPct = Math.min(100, cleanPct + promoPctEquiv);
     const violatesMargin =
       !contained &&
       salesConfig.enforceMinMargin &&
-      cleanPct > 0 &&
+      effectiveDiscountPct > 0 &&
       activeTab.items.some((it) => {
         const inv = it.productId ? inventoryProducts.find((p) => p.id === it.productId) : undefined;
         if (!inv || inv.cost <= 0) return false;
-        const discountedPrice = it.unitPrice * (1 - cleanPct / 100);
+        const discountedPrice = it.unitPrice * (1 - effectiveDiscountPct / 100);
         const minAllowed = inv.cost * (1 + salesConfig.minMarginPercent / 100);
         return discountedPrice < minAllowed;
       });
@@ -1088,7 +1159,9 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
 
   const handleCheckoutClose = () => {
     setCheckoutOpen(false);
-    if (toast) {
+    if (lastCompletedSaleId) {
+      const targetId = lastCompletedSaleId;
+      setLastCompletedSaleId(null);
       updateActiveTab((t) => ({
         ...t,
         items: [],
@@ -1096,9 +1169,7 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
         note: '',
         customer: null,
       }));
-      if (!contained && lastCompletedSaleId) {
-        const targetId = lastCompletedSaleId;
-        setLastCompletedSaleId(null);
+      if (!contained) {
         // En modo caja segura / stayInPosAfterSale, no expulsar al cajero del POS
         const canLeave = !cashSecurity.stayInPosAfterSale && (!cashSecurity.kioskLockExitWithoutPermission || hasPermission('cajas.salir_pos'));
         if (canLeave) {

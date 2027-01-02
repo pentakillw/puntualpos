@@ -113,7 +113,17 @@ export function CustomerFormModal({
 
   const handleSubmit = () => {
     if (!firstName.trim()) return;
-    const hasBilling = Boolean(razonSocial.trim() || rfc.trim() || postalCode.trim() || taxRegime.trim());
+    const cleanRfc = rfc.trim().toUpperCase();
+    const cleanCp = postalCode.trim();
+    if (cleanRfc && !/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/.test(cleanRfc)) {
+      window.alert('El RFC ingresado no tiene un formato válido del SAT (12 caracteres moral o 13 física).');
+      return;
+    }
+    if (cleanCp && !/^\d{5}$/.test(cleanCp)) {
+      window.alert('El Código Postal fiscal debe contener exactamente 5 dígitos.');
+      return;
+    }
+    const hasBilling = Boolean(razonSocial.trim() || cleanRfc || cleanCp || taxRegime.trim());
     const formattedPhone = phone.trim()
       ? phone.trim().startsWith('+')
         ? phone.trim()

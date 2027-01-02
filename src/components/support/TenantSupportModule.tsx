@@ -46,7 +46,7 @@ export function TenantSupportModule({ onNotify }: TenantSupportModuleProps) {
     } finally {
       setLoading(false);
     }
-  }, [organizationId, selectedId]);
+  }, [organizationId]);
 
   useEffect(() => {
     void loadTickets();
@@ -102,11 +102,21 @@ export function TenantSupportModule({ onNotify }: TenantSupportModuleProps) {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-xl font-extrabold text-carbon-950">Soporte y sugerencias</h1>
-        <p className="text-xs text-carbon-500 mt-0.5">
-          Envía dudas, reportes o sugerencias al equipo de PuntualPOS y da seguimiento a las respuestas aquí mismo.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-xl font-extrabold text-carbon-950">Soporte y sugerencias</h1>
+          <p className="text-xs text-carbon-500 mt-0.5">
+            Envía dudas, reportes o sugerencias al equipo de PuntualPOS y da seguimiento a las respuestas aquí mismo.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadTickets()}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-carbon-200 bg-white hover:bg-carbon-50 text-xs font-semibold text-carbon-700 cursor-pointer disabled:opacity-50"
+        >
+          {loading ? 'Actualizando…' : 'Actualizar tickets'}
+        </button>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

@@ -177,6 +177,7 @@ export function InvoicesModule({
   const [editingCsdBranch, setEditingCsdBranch] = useState<BranchName | null>(null);
 
   const uninvoicedSales = sales.filter((s) => !s.invoiceId);
+  const globalBranchUninvoicedSales = sales.filter((s) => !s.invoiceId && s.branch === globalBranch);
   const hasRealCsd = branchFiscalConfigs.some((c) => c.csdLoaded);
 
   const startEmitForSale = (sale: SaleRecord) => {
@@ -222,10 +223,20 @@ export function InvoicesModule({
     setCreatedInvoice(inv);
   };
 
-  const months2026 = [
-    'Diciembre 2026', 'Noviembre 2026', 'Octubre 2026', 'Septiembre 2026',
-    'Agosto 2026', 'Julio 2026', 'Junio 2026', 'Mayo 2026', 'Abril 2026', 'Marzo 2026',
-  ];
+  const months2026 = useMemo(() => {
+    const monthNames = [
+      'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+      'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
+    ];
+    const now = new Date();
+    const list: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      list.push(`${monthNames[d.getMonth()]} ${d.getFullYear()}`);
+    }
+    return list;
+  }, []);
+  const currentPeriodLabel = months2026[0];
 
   return (
     <div className="space-y-5">
@@ -387,29 +398,29 @@ export function InvoicesModule({
               ))}
             </select>
 
-            {uninvoicedSales.length > 0 && (
+            {globalBranchUninvoicedSales.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
-                  const total = round2(uninvoicedSales.reduce((s, x) => s + x.total, 0));
+                  const total = round2(globalBranchUninvoicedSales.reduce((s, x) => s + x.total, 0));
                   const inv = emitInvoice({
                     date: new Date().toISOString(),
                     branch: globalBranch,
                     customerName: 'Público en General',
                     customerRfc: 'XAXX010101000',
                     type: 'Global',
-                    saleIds: uninvoicedSales.map((s) => s.id),
+                    saleIds: globalBranchUninvoicedSales.map((s) => s.id),
                     cfdiUse: 'S01 - Sin efectos fiscales',
                     paymentMethod: 'Efectivo',
                     status: hasRealCsd ? 'Timbrada' : 'Factura de Prueba',
                     total,
-                    periodLabel: 'Diciembre 2026',
+                    periodLabel: currentPeriodLabel,
                   });
                   setCreatedInvoice(inv);
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-carbon-950 text-white text-xs font-bold hover:bg-emerald-600 cursor-pointer"
               >
-                <Plus className="h-3.5 w-3.5" /> Facturar {uninvoicedSales.length} venta(s) del mes
+                <Plus className="h-3.5 w-3.5" /> Facturar {globalBranchUninvoicedSales.length} venta(s) de {globalBranch} ({currentPeriodLabel})
               </button>
             )}
           </div>
@@ -1093,9 +1104,48 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
   const [range, setRange] = useState<'7' | '30' | '90'>('30');
   const [drill, setDrill] = useState<ReportDrillId>(null);
 
+  const cutoffMs = useMemo(() => Date.now() - Number(range) * 24 * 60 * 60 * 1000, [range]);
+
   const filteredSales = useMemo(
-    () => sales.filter((s) => branch === 'all' || s.branch === branch),
-    [sales, branch]
+    () =>
+      sales.filter((s) => {
+        if (branch !== 'all' && s.branch !== branch) return false;
+        const ts = new Date(s.date).getTime();
+        return Number.isNaN(ts) || ts >= cutoffMs;
+      }),
+    [sales, branch, cutoffMs]
+  );
+
+  const filteredMovements = useMemo(
+    () =>
+      moneyMovements.filter((m) => {
+        if (branch !== 'all' && m.branch !== branch) return false;
+        const ts = new Date(m.date).getTime();
+        return Number.isNaN(ts) || ts >= cutoffMs;
+      }),
+    [moneyMovements, branch, cutoffMs]
+  );
+
+  const onlyPurchases = useMemo(
+    () =>
+      purchases.filter((p) => {
+        if (p.kind !== 'compra') return false;
+        if (branch !== 'all' && p.branch !== branch) return false;
+        const ts = new Date(p.date).getTime();
+        return Number.isNaN(ts) || ts >= cutoffMs;
+      }),
+    [purchases, branch, cutoffMs]
+  );
+
+  const onlyExpenses = useMemo(
+    () =>
+      purchases.filter((p) => {
+        if (p.kind !== 'gasto') return false;
+        if (branch !== 'all' && p.branch !== branch) return false;
+        const ts = new Date(p.date).getTime();
+        return Number.isNaN(ts) || ts >= cutoffMs;
+      }),
+    [purchases, branch, cutoffMs]
   );
 
   const totalRevenue = round2(filteredSales.reduce((s, x) => s + x.total, 0));
@@ -1103,6 +1153,35 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
     filteredSales.reduce((s, x) => s + x.items.reduce((a, i) => a + i.unitCost * i.quantity, 0), 0)
   );
   const totalMargin = round2(totalRevenue - totalCostSold);
+  const totalExpensesAmt = round2(onlyExpenses.reduce((s, e) => s + e.total, 0));
+  const netProfit = round2(totalMargin - totalExpensesAmt);
+
+  const byClient = useMemo(() => {
+    const map = new Map<string, { name: string; count: number; total: number }>();
+    for (const s of filteredSales) {
+      const key = s.customerId || s.customerName || 'Público en General';
+      const cur = map.get(key) || { name: s.customerName || 'Público en General', count: 0, total: 0 };
+      cur.count += 1;
+      cur.total = round2(cur.total + s.total);
+      map.set(key, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => b.total - a.total);
+  }, [filteredSales]);
+
+  const byCategory = useMemo(() => {
+    const map = new Map<string, { category: string; units: number; total: number }>();
+    for (const s of filteredSales) {
+      for (const it of s.items) {
+        const prod = products.find((p) => p.id === it.productId);
+        const cat = prod?.category || 'General';
+        const cur = map.get(cat) || { category: cat, units: 0, total: 0 };
+        cur.units += it.quantity;
+        cur.total = round2(cur.total + it.unitPrice * it.quantity);
+        map.set(cat, cur);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.total - a.total);
+  }, [filteredSales, products]);
 
   const productAgg = useMemo(() => {
     const map = new Map<string, { name: string; revenue: number; margin: number; qty: number }>();
@@ -1148,8 +1227,6 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
     (p) => p.trackStock && getProductTotalStock(p, branch) <= getProductMinStock(p, branch)
   );
   const reservedProducts = products.filter((p) => getProductReservedStock(p, branch) > 0);
-  const onlyPurchases = purchases.filter((p) => p.kind === 'compra');
-  const onlyExpenses = purchases.filter((p) => p.kind === 'gasto');
 
   /* ---- Vista Drill-Down de cualquier reporte ---- */
   if (drill) {
@@ -1171,6 +1248,16 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
         downloadCsv('reporte-productos.csv', ['Producto', 'Unidades', 'Facturación', 'Margen'], productAgg.map((r) => [r.name, r.qty, r.revenue, r.margin]));
       } else if (drill === 'sales_list') {
         downloadCsv('reporte-ventas.csv', ['Venta', 'Fecha', 'Cliente', 'Método', 'Total'], filteredSales.map((s) => [`#${s.number}`, formatShortDate(s.date), s.customerName, s.paymentMethod, s.total]));
+      } else if (drill === 'by_payment') {
+        downloadCsv('reporte-metodos-pago.csv', ['Método de Pago', 'Total'], byPayment.map((r) => [r.method, r.total]));
+      } else if (drill === 'by_client') {
+        downloadCsv('reporte-clientes.csv', ['Cliente', 'Ventas', 'Total Facturado'], byClient.map((r) => [r.name, r.count, r.total]));
+      } else if (drill === 'by_category') {
+        downloadCsv('reporte-categorias.csv', ['Categoría', 'Unidades', 'Total'], byCategory.map((r) => [r.category, r.units, r.total]));
+      } else if (drill === 'purchases_list') {
+        downloadCsv('reporte-compras.csv', ['Código', 'Fecha', 'Proveedor', 'Sucursal', 'Total', 'Estado'], onlyPurchases.map((p) => [p.code, formatShortDate(p.date), p.supplierName, p.branch, p.total, p.status]));
+      } else if (drill === 'expenses_list') {
+        downloadCsv('reporte-gastos.csv', ['Código', 'Fecha', 'Concepto', 'Sucursal', 'Total', 'Estado'], onlyExpenses.map((e) => [e.code, formatShortDate(e.date), e.concept || e.supplierName, e.branch, e.total, e.status]));
       } else if (drill === 'stock_value' || drill === 'low_stock') {
         const list = drill === 'low_stock' ? lowStockProducts : products.filter((p) => p.trackStock);
         downloadCsv('reporte-inventario.csv', ['Producto', 'Stock', 'Costo', 'Precio', 'Valor Total'], list.map((p) => {
@@ -1178,7 +1265,7 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
           return [p.name, st, p.cost, getProductPublicPrice(p), round2(st * getProductPublicPrice(p))];
         }));
       } else {
-        downloadCsv('reporte-puntualpos.csv', ['Concepto', 'Monto'], moneyMovements.map((m) => [m.concept, m.amount]));
+        downloadCsv('reporte-movimientos.csv', ['Fecha', 'Sucursal', 'Concepto', 'Método', 'Monto'], filteredMovements.map((m) => [formatShortDate(m.date), m.branch, m.concept, m.method, m.amount]));
       }
       onNotify(`Reporte "${titleMap[drill]}" descargado en CSV.`);
     };
@@ -1552,7 +1639,16 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
 
       {/* SECCIÓN FINANZAS Y COMPRAS */}
       <section className="space-y-3">
-        <h2 className="font-display text-sm font-bold text-carbon-900 uppercase tracking-wider">Finanzas, Compras y Gastos</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-sm font-bold text-carbon-900 uppercase tracking-wider">Finanzas, Compras y Gastos</h2>
+          <div className="inline-flex items-center gap-3 rounded-xl bg-carbon-950 text-white px-3.5 py-1.5 text-xs">
+            <span className="text-carbon-400">Utilidad Neta ({range}d):</span>
+            <span className={`font-extrabold tabular-nums ${netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+              {formatMXN(netProfit)}
+            </span>
+            <span className="text-[10px] text-carbon-400">(Margen {formatMXN(totalMargin)} − Gastos {formatMXN(totalExpensesAmt)})</span>
+          </div>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="premium-card rounded-2xl p-5 space-y-3">
             <div className="flex items-center justify-between">
@@ -1562,7 +1658,7 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
               </button>
             </div>
             <div className="space-y-2 text-xs">
-              {moneyMovements.slice(0, 4).map((m) => (
+              {filteredMovements.slice(0, 4).map((m) => (
                 <div key={m.id} className="flex justify-between">
                   <span className="text-carbon-700 truncate pr-2">{m.concept}</span>
                   <span className={`font-bold tabular-nums ${m.amount >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>

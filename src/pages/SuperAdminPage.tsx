@@ -161,15 +161,15 @@ export default function SuperAdminPage() {
       setTickets(tkList);
       setErrorReports(erList);
       setAuditLogs(auList);
-      if (tkList.length > 0 && !selectedTicketId) {
-        setSelectedTicketId(tkList[0].id);
+      if (tkList.length > 0) {
+        setSelectedTicketId((prev) => prev ?? tkList[0].id);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'No se pudieron cargar los datos de administración.');
     } finally {
       setLoading(false);
     }
-  }, [selectedTicketId]);
+  }, []);
 
   useEffect(() => {
     void loadAll();

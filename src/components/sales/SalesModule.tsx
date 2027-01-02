@@ -409,7 +409,7 @@ function QuotesSection({
 }) {
   const { products, applySaleStockMovement } = useInventory();
   const { customers, quotes, addQuote, updateQuote, addQuoteComment, convertQuoteToSale, deleteQuote } = useBusiness();
-  const { general, quotesConfig, customerPrefs, allSellers } = usePreferences();
+  const { general, quotesConfig, customerPrefs, allSellers, consumeNextSaleFolio } = usePreferences();
   const sellerNames = allSellers.length > 0 ? allSellers.map((s) => s.name) : posSellers;
 
   const computeDefaultValidUntil = () => {
@@ -718,14 +718,35 @@ function QuotesSection({
       const rows = selected.items
         .map((i) => `<tr><td>${i.productName}</td><td class="num">${i.quantity}</td><td class="num">${formatMXN(i.unitPrice * i.quantity)}</td></tr>`)
         .join('');
-      const baseNet = round2(selected.total / 1.16);
-      const ivaAmt = round2(selected.total - baseNet);
+      let baseNet = 0;
+      let ivaAmt = 0;
+      for (const it of selected.items) {
+        const lineTotal = it.unitPrice * it.quantity;
+        const prod = products.find((p) => p.id === it.productId);
+        const ivaPct = prod && prod.chargeTaxes && prod.iva !== 'exempt' ? Number(prod.iva || 0) : 0;
+        const net = ivaPct > 0 ? lineTotal / (1 + ivaPct / 100) : lineTotal;
+        baseNet += net;
+        ivaAmt += lineTotal - net;
+      }
+      baseNet = round2(baseNet);
+      ivaAmt = round2(ivaAmt);
       const noteHtml =
         selected.additionalNote || quotesConfig.defaultNote
           ? `<p style="margin-top:12px;font-size:12px;color:#52525b;"><strong>Nota:</strong> ${selected.additionalNote || quotesConfig.defaultNote}</p>`
           : '';
+      const portalTargetUrl = selected.customerId
+        ? `${window.location.origin}/portal/${selected.customerId}`
+        : `${window.location.origin}/tienda`;
+      const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=110x110&margin=4&data=${encodeURIComponent(portalTargetUrl)}`;
       const qrHtml = customerPrefs.showPortalQrInPdfs
-        ? `<div style="margin-top:14px;padding:10px;border:1px dashed #d4d4d8;border-radius:8px;text-align:center;font-size:11px;">[ QR ] Portal de Clientes · ${general.businessName}</div>`
+        ? `<div style="margin-top:16px;padding:12px;border:1px dashed #d4d4d8;border-radius:10px;text-align:center;font-size:11px;display:flex;align-items:center;justify-content:center;gap:14px;">
+             <img src="${qrImgUrl}" alt="QR Portal de Clientes" width="88" height="88" style="border-radius:6px;border:1px solid #e4e4e7;" />
+             <div style="text-align:left;">
+               <strong style="display:block;font-size:12px;color:#18181b;">Portal de Clientes · ${general.businessName}</strong>
+               <span style="color:#52525b;">Escanea el código QR para consultar tus cotizaciones, compras y facturas.</span><br/>
+               <span style="font-family:monospace;font-size:10px;color:#3f3f46;">${portalTargetUrl}</span>
+             </div>
+           </div>`
         : '';
       openPrintableDocument(
         `Cotización #${selected.number} · ${general.businessName}`,
@@ -733,7 +754,7 @@ function QuotesSection({
          <p><strong>Cliente:</strong> ${selected.customerName || 'Sin asignar'}${selected.validUntil ? ` · <strong>Vigente hasta:</strong> ${selected.validUntil}` : ''}</p>
          <table><thead><tr><th>Producto</th><th class="num">Cant.</th><th class="num">Subtotal</th></tr></thead><tbody>${rows}</tbody></table>
          <div class="totals">
-           ${quotesConfig.breakdownTaxes ? `<div><span>Subtotal (sin IVA)</span><span>${formatMXN(baseNet)}</span></div><div><span>IVA (16%)</span><span>${formatMXN(ivaAmt)}</span></div>` : ''}
+           ${quotesConfig.breakdownTaxes ? `<div><span>Subtotal (antes de impuestos)</span><span>${formatMXN(baseNet)}</span></div><div><span>Impuestos (IVA)</span><span>${formatMXN(ivaAmt)}</span></div>` : ''}
            <div class="grand"><span>Total</span><span>${formatMXN(selected.total)}</span></div>
          </div>
          ${noteHtml}
@@ -782,8 +803,10 @@ function QuotesSection({
                       type="button"
                       onClick={() => {
                         setShareOpen(false);
+                        const cust = selected.customerId ? customers.find((c) => c.id === selected.customerId) : undefined;
+                        const phone = (cust?.phone || '').replace(/\D/g, '');
                         window.open(
-                          `https://wa.me/?text=${encodeURIComponent(`Cotización #${selected.number} por ${formatMXN(selected.total)}`)}`,
+                          `https://wa.me/${phone}?text=${encodeURIComponent(`Hola${selected.customerName ? ` ${selected.customerName}` : ''}, te compartimos tu Cotización #${selected.number} de ${general.businessName} por ${formatMXN(selected.total)}.`)}`,
                           '_blank'
                         );
                       }}
@@ -800,7 +823,7 @@ function QuotesSection({
               <button
                 type="button"
                 onClick={() => {
-                  const sale = convertQuoteToSale(selected.id);
+                  const sale = convertQuoteToSale(selected.id, consumeNextSaleFolio(selected.branch));
                   if (sale) {
                     applySaleStockMovement(
                       sale.items.map((it) => ({ productId: it.productId, quantity: it.quantity })),
@@ -1072,6 +1095,7 @@ const PROMO_TYPE_LABELS: Record<PromotionType, string> = {
 function PromotionsSection({ onNotify }: { onNotify: (msg: string) => void }) {
   const { products, categories, brands } = useInventory();
   const { promotions, addPromotion, finishPromotion, deletePromotion } = useBusiness();
+  const { priceListsPrefs } = usePreferences();
 
   const [view, setView] = useState<'list' | 'create'>('list');
   const [typePickerOpen, setTypePickerOpen] = useState(false);
@@ -1119,11 +1143,13 @@ function PromotionsSection({ onNotify }: { onNotify: (msg: string) => void }) {
 
     const handleSave = () => {
       if (!title.trim()) return;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const computedStatus = limitDates && startDate && startDate > todayIso ? 'programada' : 'activa';
       addPromotion({
         title: title.trim(),
         type: promoType,
         applyMode,
-        status: 'activa',
+        status: computedStatus,
         discountKind,
         discountValue: Number(discountValue) || 0,
         minOrderAmount: minOrder ? Number(minOrder) : undefined,
@@ -1140,12 +1166,12 @@ function PromotionsSection({ onNotify }: { onNotify: (msg: string) => void }) {
         limitBranches,
         branches: limitBranches ? [selectedBranch] : undefined,
         limitPriceLists,
-        priceLists: limitPriceLists ? ['Público'] : undefined,
+        priceLists: limitPriceLists ? [priceListsPrefs.lists[0]?.name || 'Público'] : undefined,
         limitWeekdays,
         weekdays: limitWeekdays ? weekdays : undefined,
       });
       setView('list');
-      onNotify(`Promoción "${title.trim()}" creada y activa en POS y Cotizaciones.`);
+      onNotify(`Promoción "${title.trim()}" creada (${computedStatus}) y lista para POS.`);
     };
 
     return (

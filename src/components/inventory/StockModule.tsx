@@ -33,6 +33,7 @@ import {
   downloadCsv,
   formatMXN,
   formatShortDate,
+  getProductReservedStock,
   getProductTotalStock,
   openPrintableDocument,
   useInventory,
@@ -2151,15 +2152,19 @@ function ManufacturingSection({
                 <>
                   <button
                     type="button"
-                    disabled={!inputsAvailable}
+                    disabled={!inputsAvailable && !productPrefs.allowOutOfStockInputs}
                     onClick={() => setStartConfirmOpen(true)}
                     className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
                   >
                     <Play className="h-3.5 w-3.5" /> Iniciar Fabricación
                   </button>
-                  <p className={`text-[11px] font-medium flex items-center gap-1.5 ${inputsAvailable ? 'text-emerald-700' : 'text-rose-600'}`}>
-                    <span className={`h-2 w-2 rounded-full ${inputsAvailable ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-                    {inputsAvailable ? 'Insumos disponibles para iniciar' : 'Faltan insumos en esta sucursal'}
+                  <p className={`text-[11px] font-medium flex items-center gap-1.5 ${inputsAvailable ? 'text-emerald-700' : productPrefs.allowOutOfStockInputs ? 'text-amber-700' : 'text-rose-600'}`}>
+                    <span className={`h-2 w-2 rounded-full ${inputsAvailable ? 'bg-emerald-500' : productPrefs.allowOutOfStockInputs ? 'bg-amber-500' : 'bg-rose-500'}`} />
+                    {inputsAvailable
+                      ? 'Insumos disponibles para iniciar'
+                      : productPrefs.allowOutOfStockInputs
+                        ? 'Faltan insumos, pero Preferencias permite fabricar sin stock'
+                        : 'Faltan insumos en esta sucursal'}
                   </p>
                 </>
               )}
@@ -2517,6 +2522,30 @@ function BranchStockOverview({ onGoToProduct }: { onGoToProduct?: (productId: st
         >
           {onlyLow ? 'Mostrando solo stock bajo' : 'Filtrar stock bajo'}
         </button>
+        <button
+          type="button"
+          onClick={() =>
+            downloadCsv(
+              'stock-por-sucursal-puntualpos.csv',
+              ['Producto', 'SKU', ...branchList, 'Total', 'Apartado', 'Disponible Neto'],
+              tracked.map((p) => {
+                const tot = getProductTotalStock(p);
+                const resv = getProductReservedStock(p);
+                return [
+                  p.name,
+                  p.sku,
+                  ...branchList.map((b) => p.stockByBranch.find((x) => x.branch === b)?.quantity ?? 0),
+                  tot,
+                  resv,
+                  Math.max(0, tot - resv),
+                ];
+              })
+            )
+          }
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-carbon-200 bg-white hover:bg-carbon-50 text-carbon-700 text-xs font-semibold cursor-pointer"
+        >
+          <Download className="h-3.5 w-3.5" /> CSV
+        </button>
       </div>
 
       <div className="premium-card rounded-2xl overflow-hidden">
@@ -2530,12 +2559,15 @@ function BranchStockOverview({ onGoToProduct }: { onGoToProduct?: (productId: st
                     {b}
                   </th>
                 ))}
-                <th className="text-right px-5 py-3 font-semibold">Total</th>
+                <th className="text-right px-4 py-3 font-semibold">Apartado</th>
+                <th className="text-right px-5 py-3 font-semibold">Disponible</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-carbon-100">
               {tracked.map((p) => {
                 const total = getProductTotalStock(p);
+                const reserved = getProductReservedStock(p);
+                const netAvail = Math.max(0, total - reserved);
                 return (
                   <tr
                     key={p.id}
@@ -2569,7 +2601,10 @@ function BranchStockOverview({ onGoToProduct }: { onGoToProduct?: (productId: st
                         </td>
                       );
                     })}
-                    <td className="px-5 py-3 text-right font-extrabold text-carbon-950 tabular-nums">{total}</td>
+                    <td className="px-4 py-3 text-right font-semibold text-sky-700 tabular-nums">{reserved}</td>
+                    <td className="px-5 py-3 text-right font-extrabold text-carbon-950 tabular-nums" title={`Total físico: ${total}`}>
+                      {netAvail}
+                    </td>
                   </tr>
                 );
               })}

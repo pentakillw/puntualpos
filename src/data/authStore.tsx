@@ -21,6 +21,7 @@ function clearLegacyAndTenantCaches(orgId?: string | null) {
       localStorage.removeItem(`puntualpos_inventory_v1_${orgId}`);
       localStorage.removeItem(`puntualpos_business_v2_${orgId}`);
       localStorage.removeItem(`puntualpos_preferences_v1_${orgId}`);
+      localStorage.removeItem(`puntualpos_setup_tasks_${orgId}`);
     }
   } catch {
     // ignore storage errors
@@ -85,6 +86,14 @@ export interface DbOrgMembership {
 
 export type CloudSyncStatus = 'offline' | 'connecting' | 'synced' | 'error';
 
+export interface DbTenantSubscriptionSummary {
+  plan: string;
+  status: 'trialing' | 'active' | 'past_due' | 'suspended' | 'cancelled' | string;
+  billing_cycle?: string;
+  amount_mxn?: number;
+  current_period_end?: string | null;
+}
+
 interface AuthContextValue {
   configured: boolean;
   loading: boolean;
@@ -93,8 +102,11 @@ interface AuthContextValue {
   profile: DbProfile | null;
   organization: DbOrganization | null;
   membership: DbOrgMembership | null;
+  memberships: DbOrgMembership[];
+  subscription: DbTenantSubscriptionSummary | null;
   organizationId: string | null;
   isAuthenticated: boolean;
+  isPasswordRecovery: boolean;
   isSuperAdmin: boolean;
   superAdminChecked: boolean;
   syncStatus: CloudSyncStatus;
@@ -107,6 +119,8 @@ interface AuthContextValue {
   }) => Promise<{ error: string | null; needsEmailConfirmation?: boolean }>;
   signInWithGoogle: () => Promise<{ error: string | null }>;
   resetPassword: (email: string) => Promise<{ error: string | null }>;
+  updatePassword: (newPassword: string) => Promise<{ error: string | null }>;
+  switchOrganization: (orgId: string) => Promise<void>;
   signOut: () => Promise<void>;
   refreshAccount: () => Promise<void>;
   patchLocalOrganization: (patch: Partial<DbOrganization>) => void;
@@ -120,6 +134,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<DbProfile | null>(null);
   const [organization, setOrganization] = useState<DbOrganization | null>(null);
   const [membership, setMembership] = useState<DbOrgMembership | null>(null);
+  const [memberships, setMemberships] = useState<DbOrgMembership[]>([]);
+  const [subscription, setSubscription] = useState<DbTenantSubscriptionSummary | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
   const [isSuperAdmin, setIsSuperAdmin] = useState<boolean>(false);
   const [superAdminChecked, setSuperAdminChecked] = useState<boolean>(!isSupabaseConfigured);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>(
@@ -144,14 +161,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ]);
 
       const typedProf = (prof as DbProfile | null) ?? null;
-      const typedMem = ((mems as DbOrgMembership[] | null)?.[0]) ?? null;
+      const typedMems = (mems as DbOrgMembership[] | null) ?? [];
+      const preferredOrgId = sessionStorage.getItem('puntual_active_org_id');
+      const typedMem =
+        (preferredOrgId ? typedMems.find((m) => m.organization_id === preferredOrgId) : null) ??
+        typedMems[0] ??
+        null;
       const verifiedSuperAdmin = adminCheck.isSuperAdmin === true;
 
       setProfile(typedProf);
+      setMemberships(typedMems);
       setMembership(typedMem);
       setIsSuperAdmin(verifiedSuperAdmin);
       setSuperAdminChecked(true);
 
+      let resolvedOrgId: string | null = null;
       if (typedMem?.organization_id) {
         const { data: org } = await supabase
           .from('organizations')
@@ -159,6 +183,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           .eq('id', typedMem.organization_id)
           .maybeSingle();
         setOrganization((org as DbOrganization | null) ?? null);
+        resolvedOrgId = org?.id ?? null;
         if (org?.id) sessionStorage.setItem('puntual_active_org_id', org.id);
         if (org?.name) sessionStorage.setItem('puntual_business_name', org.name);
       } else if (verifiedSuperAdmin) {
@@ -169,10 +194,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           .limit(1)
           .maybeSingle();
         setOrganization((org as DbOrganization | null) ?? null);
+        resolvedOrgId = org?.id ?? null;
         if (org?.id) sessionStorage.setItem('puntual_active_org_id', org.id);
       } else {
         setOrganization(null);
         sessionStorage.removeItem('puntual_active_org_id');
+      }
+
+      if (resolvedOrgId) {
+        const { data: sub } = await supabase
+          .from('tenant_subscriptions')
+          .select('plan, status, billing_cycle, amount_mxn, current_period_end')
+          .eq('tenant_id', resolvedOrgId)
+          .maybeSingle();
+        setSubscription((sub as DbTenantSubscriptionSummary | null) ?? null);
+      } else {
+        setSubscription(null);
       }
 
       if (typedProf) {
@@ -219,6 +256,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
       setSession(nextSession ?? null);
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      }
       const nextUid = nextSession?.user?.id ?? null;
       if (nextUid) {
         // Evitar recargar y parpadear en TOKEN_REFRESHED o re-foco de pestaña para el mismo usuario
@@ -228,8 +268,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         void loadAccountContext(nextUid);
       } else {
         loadedUserIdRef.current = null;
+        setIsPasswordRecovery(false);
         setProfile(null);
         setMembership(null);
+        setMemberships([]);
+        setSubscription(null);
         setOrganization(null);
         setIsSuperAdmin(false);
         setSuperAdminChecked(true);
@@ -362,12 +405,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { error: error ? error.message : null };
   };
 
+  const updatePassword: AuthContextValue['updatePassword'] = async (newPassword) => {
+    if (!supabase) return { error: 'Supabase no está configurado en .env.local.' };
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (error) return { error: error.message };
+    setIsPasswordRecovery(false);
+    return { error: null };
+  };
+
+  const switchOrganization: AuthContextValue['switchOrganization'] = async (targetOrgId) => {
+    if (!session?.user?.id) return;
+    sessionStorage.setItem('puntual_active_org_id', targetOrgId);
+    await loadAccountContext(session.user.id);
+  };
+
   const signOut = async () => {
     const prevOrgId = organization?.id ?? membership?.organization_id ?? null;
+    try {
+      const { getPendingOutboxCount } = await import('../lib/syncEngine');
+      const pending = getPendingOutboxCount(prevOrgId);
+      if (pending > 0 && typeof window !== 'undefined') {
+        const proceed = window.confirm(
+          `Tienes ${pending} operación(es) offline pendientes por sincronizar (ventas o cambios). Si cierras sesión ahora se perderán. ¿Deseas cerrar sesión de todos modos?`
+        );
+        if (!proceed) return;
+      }
+    } catch {
+      // ignore
+    }
     loadedUserIdRef.current = null;
     clearOrgCaches();
     clearLegacyAndTenantCaches(prevOrgId);
-    // Limpiar claves residuales de cajas, bloqueos PIN y portal en PCs compartidas
+    // Limpiar claves residuales de cajas, bloqueos PIN, borradores POS y portal en PCs compartidas
     try {
       const toRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
@@ -377,6 +446,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           (k.startsWith('puntualpos_bound_reg_') ||
             k.startsWith('puntualpos_pin_lock_') ||
             k.startsWith('puntual_portal_creds_v1_') ||
+            k.startsWith('puntualpos_draft_') ||
+            k.startsWith('puntualpos_setup_tasks_') ||
             k === 'puntualpos_outbox_fallback')
         ) {
           toRemove.push(k);
@@ -428,8 +499,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         profile,
         organization,
         membership,
+        memberships,
+        subscription,
         organizationId: organization?.id ?? membership?.organization_id ?? null,
         isAuthenticated: Boolean(session?.user),
+        isPasswordRecovery,
         isSuperAdmin,
         superAdminChecked,
         syncStatus,
@@ -437,6 +511,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signUpWithPassword,
         signInWithGoogle,
         resetPassword,
+        updatePassword,
+        switchOrganization,
         signOut,
         refreshAccount,
         patchLocalOrganization,

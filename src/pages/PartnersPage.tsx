@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { ArrowRight, Check, Handshake, Layers, ShieldCheck, TrendingUp } from 'lucide-react';
 import { Navbar } from '../components/landing/Navbar';
 import { Footer } from '../components/landing/Footer';
+import { supabase } from '../lib/supabase';
 
 export default function PartnersPage() {
   const [name, setName] = useState('');
@@ -9,9 +10,20 @@ export default function PartnersPage() {
   const [profile, setProfile] = useState('Distribuidor POS / Hardware');
   const [sent, setSent] = useState(false);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !email.includes('@')) return;
+    if (supabase) {
+      try {
+        await supabase.from('partner_leads').insert({
+          full_name: name.trim(),
+          email: email.trim(),
+          partner_type: profile,
+        });
+      } catch {
+        // fallback silencioso si la tabla aún no existe
+      }
+    }
     setSent(true);
     setName('');
     setEmail('');

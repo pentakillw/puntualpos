@@ -648,6 +648,18 @@ export async function drainOutbox(): Promise<void> {
               earliestNextRetry = Math.min(earliestNextRetry, item.nextRetryAt);
             } else {
               item.status = 'failed';
+              void import('./superAdminApi')
+                .then(({ reportTenantError }) =>
+                  reportTenantError({
+                    tenantId: item.orgId || '',
+                    source: 'sync_engine',
+                    severity: 'high',
+                    route: typeof window !== 'undefined' ? window.location.pathname : '/app',
+                    errorMessage: `Outbox fallo permanente (${item.operation}): ${item.lastError || 'Error desconocido'}`,
+                    metadata: { operation: item.operation, entityId: item.entityId, retries: item.retries },
+                  })
+                )
+                .catch(() => {});
             }
             await idbPutOutbox(item);
             currentItems = currentItems.map((x) => (x.id === item.id ? { ...item } : x));
@@ -665,6 +677,18 @@ export async function drainOutbox(): Promise<void> {
             earliestNextRetry = Math.min(earliestNextRetry, item.nextRetryAt);
           } else {
             item.status = 'failed';
+            void import('./superAdminApi')
+              .then(({ reportTenantError }) =>
+                reportTenantError({
+                  tenantId: item.orgId || '',
+                  source: 'sync_engine',
+                  severity: 'high',
+                  route: typeof window !== 'undefined' ? window.location.pathname : '/app',
+                  errorMessage: `Outbox excepción permanente (${item.operation}): ${msg}`,
+                  metadata: { operation: item.operation, entityId: item.entityId, retries: item.retries },
+                })
+              )
+              .catch(() => {});
           }
           await idbPutOutbox(item);
           currentItems = currentItems.map((x) => (x.id === item.id ? { ...item } : x));
@@ -736,6 +760,12 @@ export async function retryAllFailedOutbox(): Promise<void> {
   notifyListeners();
   broadcastUpdate('queue_changed');
   void drainOutbox();
+}
+
+export function getPendingOutboxCount(orgId?: string | null): number {
+  return currentItems.filter(
+    (it) => (it.status === 'pending' || it.status === 'syncing') && (!orgId || !it.orgId || it.orgId === orgId)
+  ).length;
 }
 
 export async function dismissOutboxItem(id: string): Promise<void> {

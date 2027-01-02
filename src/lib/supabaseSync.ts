@@ -2969,14 +2969,30 @@ export async function syncPriceListQuantityTiers(
   orgId: string,
   priceListId: string,
   productId: string,
-  tiers: { id: string; minQty: number; unitPrice: number }[]
+  tiers: { id: string; minQty: number; unitPrice: number }[],
+  fallbackPrice?: number
 ): Promise<SyncResult> {
   if (!supabase || !isUuid(priceListId) || !isUuid(productId)) return { ok: true };
+  // Preservar el precio existente para nunca insertar price = 0 accidentalmente
+  const { data: existing } = await supabase
+    .from('product_prices')
+    .select('price')
+    .eq('product_id', productId)
+    .eq('price_list_id', priceListId)
+    .maybeSingle();
+  const safePrice =
+    typeof existing?.price === 'number'
+      ? existing.price
+      : typeof fallbackPrice === 'number'
+        ? fallbackPrice
+        : tiers[0]?.unitPrice ?? 0;
+
   const { error } = await supabase.from('product_prices').upsert(
     {
       organization_id: orgId,
       product_id: productId,
       price_list_id: priceListId,
+      price: safePrice,
       quantity_tiers: tiers,
     },
     { onConflict: 'product_id,price_list_id' }

@@ -74,7 +74,7 @@ export function SaleDetailView({
     registerSalePayment,
     logSecurityEvent,
   } = useBusiness();
-  const { general, tickets, registers, allSellers, priceListsPrefs, productPrefs, hasPermission, cashSecurity, activeUser } =
+  const { general, tickets, registers, allSellers, priceListsPrefs, productPrefs, hasPermission, cashSecurity, activeUser, consumeNextSaleFolio } =
     usePreferences();
   const canEditSale = hasPermission('ventas.pasadas.editar');
   const canCollectOrDeliver = hasPermission('ventas.pasadas.cobros_entregas');
@@ -307,7 +307,9 @@ export function SaleDetailView({
 
   const handleDuplicate = () => {
     setMoreMenuOpen(false);
+    const nextFolio = consumeNextSaleFolio(sale.branch);
     const created = addSale({
+      folio: nextFolio,
       branch: sale.branch,
       date: new Date().toISOString(),
       customerId: sale.customerId,

@@ -918,6 +918,11 @@ export default function ClientPortalPage() {
               <span className="font-display font-bold text-sm">{businessTitle}</span>
             </div>
             <div className="flex items-center gap-2">
+              {(customer.walletBalance ?? 0) > 0 && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 ring-1 ring-emerald-400/40 text-emerald-200 text-xs font-bold tabular-nums">
+                  Monedero: {formatMXN(customer.walletBalance ?? 0)}
+                </span>
+              )}
               <Link
                 to={storePath}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold"

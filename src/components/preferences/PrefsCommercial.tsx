@@ -1863,6 +1863,7 @@ export function CustomersPrefsView({ onNotify }: PrefSectionProps) {
   const { customerPrefs, updateCustomerPrefs } = usePreferences();
   const [creditMode, setCreditMode] = useState(customerPrefs.creditMode);
   const [limit, setLimit] = useState(String(customerPrefs.defaultCreditLimit));
+  const [creditDays, setCreditDays] = useState(String(customerPrefs.defaultCreditDays ?? 15));
   const [restrictOverdue, setRestrictOverdue] = useState(customerPrefs.restrictOverdueCredit);
   const [qrTickets, setQrTickets] = useState(customerPrefs.showPortalQrInTickets);
   const [qrPdfs, setQrPdfs] = useState(customerPrefs.showPortalQrInPdfs);
@@ -1870,12 +1871,14 @@ export function CustomersPrefsView({ onNotify }: PrefSectionProps) {
   useEffect(() => {
     setCreditMode(customerPrefs.creditMode);
     setLimit(String(customerPrefs.defaultCreditLimit));
+    setCreditDays(String(customerPrefs.defaultCreditDays ?? 15));
     setRestrictOverdue(customerPrefs.restrictOverdueCredit);
     setQrTickets(customerPrefs.showPortalQrInTickets);
     setQrPdfs(customerPrefs.showPortalQrInPdfs);
   }, [
     customerPrefs.creditMode,
     customerPrefs.defaultCreditLimit,
+    customerPrefs.defaultCreditDays,
     customerPrefs.restrictOverdueCredit,
     customerPrefs.showPortalQrInTickets,
     customerPrefs.showPortalQrInPdfs,
@@ -1885,6 +1888,7 @@ export function CustomersPrefsView({ onNotify }: PrefSectionProps) {
     updateCustomerPrefs({
       creditMode,
       defaultCreditLimit: Math.max(0, Number(limit) || 0),
+      defaultCreditDays: Math.max(1, Math.min(365, Number(creditDays) || 15)),
       restrictOverdueCredit: restrictOverdue,
       showPortalQrInTickets: qrTickets,
       showPortalQrInPdfs: qrPdfs,
@@ -1943,6 +1947,25 @@ export function CustomersPrefsView({ onNotify }: PrefSectionProps) {
                 </div>
               </div>
             )}
+          </div>
+          <div className="pt-2 border-t border-carbon-100 max-w-xs">
+            <label className="block text-[11px] font-semibold text-carbon-700 mb-1">
+              Plazo de crédito predeterminado (días)
+            </label>
+            <div className="flex items-center rounded-xl border border-carbon-200 overflow-hidden bg-white">
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={creditDays}
+                onChange={(e) => setCreditDays(e.target.value)}
+                className="w-full py-2 pl-3 pr-2 text-xs font-mono focus:outline-none"
+              />
+              <span className="px-3 py-2 text-xs text-carbon-400">días</span>
+            </div>
+            <p className="text-[10px] text-carbon-400 mt-1">
+              Se usa como vencimiento inicial al vender a crédito o asignar deuda en pedidos.
+            </p>
           </div>
         </div>
       </div>

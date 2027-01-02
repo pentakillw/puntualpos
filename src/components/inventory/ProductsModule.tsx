@@ -37,6 +37,7 @@ import {
   formatMXN,
   formatShortDate,
   getProductMinStock,
+  getProductAvailableStock,
   getProductPublicPrice,
   getProductReservedStock,
   getProductTotalStock,
@@ -606,6 +607,9 @@ function ProductFullEditor({
     initialProduct?.ieps ?? productPrefs.defaultIeps ?? 'none'
   );
   const [lots, setLots] = useState(initialProduct?.lots ?? []);
+  const [unitSatKey, setUnitSatKey] = useState(
+    initialProduct?.unitSatKey ?? (type === 'servicio' ? 'E48 - Unidad de servicio' : 'H87 - Pieza')
+  );
   const [newLotNumber, setNewLotNumber] = useState('');
   const [newLotExpires, setNewLotExpires] = useState('');
   const [newLotQty, setNewLotQty] = useState('1');
@@ -745,6 +749,7 @@ function ProductFullEditor({
       costIncludesTax,
       priceLists,
       satKey: satKey.trim() || undefined,
+      unitSatKey: unitSatKey.trim() || undefined,
       stockByBranch,
       variants: parsedVariants,
       lots: type === 'producto' && trackLots ? lots : undefined,
@@ -1556,30 +1561,54 @@ function ProductFullEditor({
                 </button>
               </div>
               {lots.length > 0 && (
-                <div className="rounded-xl border border-carbon-100 divide-y divide-carbon-100 bg-carbon-50/40">
-                  {lots.map((l) => (
-                    <div key={l.id} className="flex items-center justify-between px-3 py-2 text-xs">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-carbon-900">{l.lotNumber}</span>
-                        <span className="text-carbon-500">{l.branch}</span>
-                        {l.expiresAt && (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[10px] font-semibold">
-                            Caduca: {l.expiresAt}
-                          </span>
-                        )}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50/70 border border-emerald-200/70 px-3 py-2 text-[11px]">
+                    <span className="font-semibold text-emerald-900">
+                      Total en lotes: <strong className="tabular-nums">{lots.reduce((s, l) => s + l.quantity, 0)} {unit}</strong>
+                      {' · '}Stock en sucursales: <strong className="tabular-nums">{stockByBranch.reduce((s, b) => s + b.quantity, 0)} {unit}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStockByBranch((prev) =>
+                          prev.map((bs) => {
+                            const branchLotSum = lots
+                              .filter((l) => l.branch === bs.branch)
+                              .reduce((s, l) => s + l.quantity, 0);
+                            return { ...bs, quantity: branchLotSum };
+                          })
+                        );
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                    >
+                      Sincronizar stock desde lotes
+                    </button>
+                  </div>
+                  <div className="rounded-xl border border-carbon-100 divide-y divide-carbon-100 bg-carbon-50/40">
+                    {lots.map((l) => (
+                      <div key={l.id} className="flex items-center justify-between px-3 py-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-carbon-900">{l.lotNumber}</span>
+                          <span className="text-carbon-500">{l.branch}</span>
+                          {l.expiresAt && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[10px] font-semibold">
+                              Caduca: {l.expiresAt}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="font-bold tabular-nums text-carbon-900">{l.quantity} {unit}</span>
+                          <button
+                            type="button"
+                            onClick={() => setLots((prev) => prev.filter((x) => x.id !== l.id))}
+                            className="text-carbon-400 hover:text-rose-600 cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span className="font-bold tabular-nums text-carbon-900">{l.quantity} {unit}</span>
-                        <button
-                          type="button"
-                          onClick={() => setLots((prev) => prev.filter((x) => x.id !== l.id))}
-                          className="text-carbon-400 hover:text-rose-600 cursor-pointer"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -1640,50 +1669,149 @@ function ProductFullEditor({
         <div className={`grid grid-cols-1 ${productPrefs.showManufacturingSection ? 'lg:grid-cols-2' : ''} gap-4`}>
           <div className="premium-card rounded-2xl p-5 space-y-3">
             <h2 className="font-display text-sm font-bold text-carbon-950">Variantes</h2>
-            {variants.map((v, idx) => (
-              <div key={v.id} className="grid grid-cols-12 gap-2 items-center">
-                <input
-                  type="text"
-                  value={v.attribute}
-                  onChange={(e) =>
-                    setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, attribute: e.target.value } : x)))
-                  }
-                  placeholder="Ej: Talla"
-                  className="col-span-4 rounded-lg border border-carbon-200 px-2.5 py-1.5 text-xs"
-                />
-                <input
-                  type="text"
-                  value={variantDrafts[v.id] ?? v.values.join(', ')}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setVariantDrafts((prev) => ({ ...prev, [v.id]: raw }));
-                  }}
-                  onBlur={(e) => {
-                    const vals = e.target.value
-                      .split(',')
-                      .map((s) => s.trim())
-                      .filter(Boolean);
-                    setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, values: vals } : x)));
-                  }}
-                  placeholder="S, M, L, XL (separados por coma)"
-                  className="col-span-7 rounded-lg border border-carbon-200 px-2.5 py-1.5 text-xs"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVariants((prev) => prev.filter((_, i) => i !== idx));
-                    setVariantDrafts((prev) => {
-                      const next = { ...prev };
-                      delete next[v.id];
-                      return next;
-                    });
-                  }}
-                  className="col-span-1 text-carbon-400 hover:text-rose-600 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            ))}
+            {variants.map((v, idx) => {
+              const liveVals = (variantDrafts[v.id] !== undefined ? variantDrafts[v.id] : v.values.join(', '))
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const updateOptDetail = (
+                optVal: string,
+                field: 'sku' | 'barcode' | 'price' | 'stock',
+                raw: string
+              ) => {
+                setVariants((prev) =>
+                  prev.map((x, i) => {
+                    if (i !== idx) return x;
+                    const curDetails = x.optionDetails ?? {};
+                    const cur = curDetails[optVal] ?? {};
+                    const nextVal =
+                      field === 'price' || field === 'stock'
+                        ? raw === ''
+                          ? undefined
+                          : Math.max(0, Number(raw) || 0)
+                        : raw.trim() || undefined;
+                    return {
+                      ...x,
+                      values: liveVals,
+                      optionDetails: {
+                        ...curDetails,
+                        [optVal]: { ...cur, [field]: nextVal },
+                      },
+                    };
+                  })
+                );
+              };
+              return (
+                <div key={v.id} className="space-y-2 rounded-xl border border-carbon-100 bg-carbon-50/40 p-2.5">
+                  <div className="grid grid-cols-12 gap-2 items-center">
+                    <input
+                      type="text"
+                      value={v.attribute}
+                      onChange={(e) =>
+                        setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, attribute: e.target.value } : x)))
+                      }
+                      placeholder="Ej: Talla"
+                      className="col-span-4 rounded-lg border border-carbon-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={variantDrafts[v.id] ?? v.values.join(', ')}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setVariantDrafts((prev) => ({ ...prev, [v.id]: raw }));
+                      }}
+                      onBlur={(e) => {
+                        const vals = e.target.value
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        setVariants((prev) => prev.map((x, i) => (i === idx ? { ...x, values: vals } : x)));
+                      }}
+                      placeholder="S, M, L, XL (separados por coma)"
+                      className="col-span-7 rounded-lg border border-carbon-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVariants((prev) => prev.filter((_, i) => i !== idx));
+                        setVariantDrafts((prev) => {
+                          const next = { ...prev };
+                          delete next[v.id];
+                          return next;
+                        });
+                      }}
+                      className="col-span-1 text-carbon-400 hover:text-rose-600 cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  {liveVals.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-[11px]">
+                        <thead>
+                          <tr className="text-carbon-500 border-b border-carbon-200/70">
+                            <th className="text-left py-1 pr-2 font-semibold">Opción</th>
+                            <th className="text-left py-1 pr-2 font-semibold">SKU</th>
+                            <th className="text-left py-1 pr-2 font-semibold">Cód. Barras</th>
+                            <th className="text-right py-1 pr-2 font-semibold">Precio ($)</th>
+                            <th className="text-right py-1 font-semibold">Stock</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-carbon-100">
+                          {liveVals.map((optVal) => {
+                            const det = v.optionDetails?.[optVal] ?? {};
+                            return (
+                              <tr key={optVal}>
+                                <td className="py-1 pr-2 font-bold text-carbon-900 whitespace-nowrap">{optVal}</td>
+                                <td className="py-1 pr-1.5">
+                                  <input
+                                    type="text"
+                                    value={det.sku ?? ''}
+                                    onChange={(e) => updateOptDetail(optVal, 'sku', e.target.value)}
+                                    placeholder={`${sku || 'SKU'}-${optVal}`}
+                                    className="w-full min-w-[76px] rounded border border-carbon-200 bg-white px-1.5 py-1 text-[11px] font-mono"
+                                  />
+                                </td>
+                                <td className="py-1 pr-1.5">
+                                  <input
+                                    type="text"
+                                    value={det.barcode ?? ''}
+                                    onChange={(e) => updateOptDetail(optVal, 'barcode', e.target.value)}
+                                    placeholder="Opcional"
+                                    className="w-full min-w-[84px] rounded border border-carbon-200 bg-white px-1.5 py-1 text-[11px] font-mono"
+                                  />
+                                </td>
+                                <td className="py-1 pr-1.5">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="0.01"
+                                    value={det.price ?? ''}
+                                    onChange={(e) => updateOptDetail(optVal, 'price', e.target.value)}
+                                    placeholder="Base"
+                                    className="w-20 rounded border border-carbon-200 bg-white px-1.5 py-1 text-[11px] text-right tabular-nums"
+                                  />
+                                </td>
+                                <td className="py-1">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={det.stock ?? ''}
+                                    onChange={(e) => updateOptDetail(optVal, 'stock', e.target.value)}
+                                    placeholder="0"
+                                    className="w-16 rounded border border-carbon-200 bg-white px-1.5 py-1 text-[11px] text-right tabular-nums"
+                                  />
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
             <button
               type="button"
               onClick={() => {
@@ -1916,26 +2044,76 @@ function ProductFullEditor({
 
       {/* Facturación SAT */}
       {(type !== 'kit' || kitBillingMode === 'single') && (
-        <div className="premium-card rounded-2xl p-5 space-y-2">
-          <h2 className="font-display text-sm font-bold text-carbon-950">Facturación</h2>
-          <label className="block text-xs font-semibold text-carbon-700">Clave SAT</label>
-          <input
-            type="text"
-            list="puntual-sat-keys"
-            value={satKey}
-            onChange={(e) => setSatKey(e.target.value)}
-            placeholder="Busca por palabras clave de tu producto o ingresa la clave"
-            className="w-full max-w-md rounded-xl border border-carbon-200 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-          />
-          <datalist id="puntual-sat-keys">
-            <option value="50171830 - Mayonesa" />
-            <option value="50201706 - Café instantáneo" />
-            <option value="50181900 - Pan fresco" />
-            <option value="50221201 - Cereales procesados" />
-            <option value="50131701 - Leche líquida" />
-            <option value="78102203 - Servicios de envío local" />
-            <option value="01010101 - No existe en el catálogo" />
-          </datalist>
+        <div className="premium-card rounded-2xl p-5 space-y-3">
+          <h2 className="font-display text-sm font-bold text-carbon-950">Facturación CFDI 4.0 (SAT)</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-carbon-700 mb-1">Clave Producto / Servicio SAT</label>
+              <input
+                type="text"
+                list="puntual-sat-keys"
+                value={satKey}
+                onChange={(e) => setSatKey(e.target.value)}
+                placeholder="Busca por giro/palabra clave o ingresa clave de 8 dígitos"
+                className="w-full rounded-xl border border-carbon-200 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+              />
+              <datalist id="puntual-sat-keys">
+                <option value="01010101 - No existe en el catálogo (Genérico)" />
+                <option value="50202306 - Refrescos y bebidas carbonatadas" />
+                <option value="50202301 - Agua purificada o embotellada" />
+                <option value="50201706 - Café instantáneo o molido" />
+                <option value="50131701 - Leche líquida y lácteos" />
+                <option value="50181900 - Pan fresco y panadería" />
+                <option value="50192100 - Botanas y snacks" />
+                <option value="50171830 - Condimentos y mayonesa" />
+                <option value="50221201 - Cereales procesados y granos" />
+                <option value="51101500 - Antibióticos y medicamentos" />
+                <option value="51142000 - Analgésicos y antiinflamatorios" />
+                <option value="42142600 - Material de curación y farmacia" />
+                <option value="53101600 - Camisas, playeras y blusas" />
+                <option value="53101500 - Pantalones y prendas inferiores" />
+                <option value="53111600 - Calzado y tenis" />
+                <option value="53131600 - Productos de higiene y belleza" />
+                <option value="27111700 - Herramientas manuales (Ferretería)" />
+                <option value="31161500 - Tornillos, tuercas y fijaciones" />
+                <option value="31211500 - Pinturas y recubrimientos" />
+                <option value="25171500 - Refacciones automotrices" />
+                <option value="15121500 - Aceites y lubricantes" />
+                <option value="44121600 - Artículos de papelería y oficina" />
+                <option value="43211500 - Equipo de cómputo y accesorios" />
+                <option value="43191501 - Teléfonos celulares y accesorios" />
+                <option value="90101501 - Servicios de restaurante y alimentos preparados" />
+                <option value="78102203 - Servicios de envío y entrega local" />
+                <option value="81112200 - Mantenimiento y soporte técnico" />
+                <option value="84111500 - Servicios profesionales y asesoría" />
+              </datalist>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-carbon-700 mb-1">Clave de Unidad SAT (`unitSatKey`)</label>
+              <input
+                type="text"
+                list="puntual-unit-sat-keys"
+                value={unitSatKey}
+                onChange={(e) => setUnitSatKey(e.target.value)}
+                placeholder="Ej. H87 - Pieza"
+                className="w-full rounded-xl border border-carbon-200 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+              />
+              <datalist id="puntual-unit-sat-keys">
+                <option value="H87 - Pieza" />
+                <option value="E48 - Unidad de servicio" />
+                <option value="KGM - Kilogramo" />
+                <option value="GRM - Gramo" />
+                <option value="LTR - Litro" />
+                <option value="MLT - Mililitro" />
+                <option value="XBX - Caja" />
+                <option value="XPK - Paquete" />
+                <option value="MTR - Metro" />
+                <option value="SET - Conjunto / Kit" />
+                <option value="DZN - Docena" />
+                <option value="ACT - Actividad" />
+              </datalist>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2762,7 +2940,12 @@ export function ProductsModule({
               </thead>
               <tbody className="divide-y divide-carbon-100">
                 {selectedProduct.priceLists.map((pl) => {
-                  const { margin, profit } = computeMarginAndProfit(pl.price, selectedProduct.cost);
+                  const { margin, profit } = computeMarginAndProfit(pl.price, selectedProduct.cost, {
+                    chargeTaxes: selectedProduct.chargeTaxes,
+                    iva: selectedProduct.iva,
+                    ieps: selectedProduct.ieps,
+                    costIncludesTax: selectedProduct.costIncludesTax,
+                  });
                   return (
                     <tr key={pl.id}>
                       <td className="px-5 py-3 font-semibold text-carbon-900">{pl.name}</td>
@@ -3216,8 +3399,8 @@ export function ProductsModule({
                               Servicio
                             </span>
                           ) : p.type === 'kit' ? (
-                            <span className="px-2.5 py-1 rounded-full bg-teal-50 text-teal-700 text-[11px] font-semibold">
-                              Kit ({p.kitItems?.length ?? 0} ítems)
+                            <span className="px-2.5 py-1 rounded-full bg-teal-50 text-teal-700 text-[11px] font-semibold tabular-nums">
+                              Kit · {getProductAvailableStock(p, branch === 'all' ? undefined : branch, products)} disp. ({p.kitItems?.length ?? 0} ítems)
                             </span>
                           ) : (
                             <span

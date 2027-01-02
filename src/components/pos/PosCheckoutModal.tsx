@@ -84,13 +84,17 @@ export function PosCheckoutModal({
     customerPrefs,
     activeBranchName,
     registers,
+    resolvedActiveRegisterName,
     consumeNextSaleFolio,
+    hasPermission,
   } = usePreferences();
   const { paymentMethods, walletConfig, customers, sales, updateCustomer } = useBusiness();
   const activeRegister =
+    resolvedActiveRegisterName ||
     registers.find((r) => r.branchName === activeBranchName && r.isDefault)?.name ||
     registers.find((r) => r.branchName === activeBranchName)?.name ||
     'Caja Principal';
+  const canSellOnCredit = hasPermission('ventas.pos.credito');
   const isMethodEnabled = (nameKeyword: string) => {
     const match = paymentMethods.find((pm) => pm.name.toLowerCase().includes(nameKeyword.toLowerCase()));
     return match ? match.enabled : true;
@@ -100,8 +104,9 @@ export function PosCheckoutModal({
   // Venta states
   const [method, setMethod] = useState<PaymentMethod>('efectivo');
   const [cashTendered, setCashTendered] = useState<string>(total.toFixed(2));
+  const [useWalletBalance, setUseWalletBalance] = useState(false);
   const [wantsInvoice, setWantsInvoice] = useState(false);
-  const [dueDays, setDueDays] = useState<number>(15);
+  const [dueDays, setDueDays] = useState<number>(customerPrefs.defaultCreditDays ?? 15);
 
   // Mixed payment amounts
   const [mixCash, setMixCash] = useState<string>('0');
@@ -175,6 +180,26 @@ export function PosCheckoutModal({
   };
 
   const customer: PosCustomer | null = tab.customer;
+  const liveCustomerRecord = customer ? customers.find((c) => c.id === customer.id) : undefined;
+  const availableWallet =
+    liveCustomerRecord && liveCustomerRecord.walletEnabled !== false
+      ? Math.max(0, liveCustomerRecord.walletBalance || 0)
+      : 0;
+  const walletAppliedAmount =
+    !isOrder && useWalletBalance && availableWallet > 0 && method !== 'fiado'
+      ? Math.min(total, availableWallet)
+      : 0;
+  const netPayableTotal = Math.max(0, Number((total - walletAppliedAmount).toFixed(2)));
+  const customerHasOverdueDebt = Boolean(
+    customer &&
+      sales.some(
+        (s) =>
+          s.customerId === customer.id &&
+          s.total - s.paidAmount > 0.009 &&
+          s.dueDate &&
+          new Date(s.dueDate).getTime() < Date.now()
+      )
+  );
 
   // Calculate payment validity & change for Venta
   const cashNum = parseVal(cashTendered);
@@ -195,42 +220,57 @@ export function PosCheckoutModal({
     if (deliveryMethod === 'envio' && !deliveryAddress.trim() && !customer?.address) {
       validationError = 'Ingresa una dirección de entrega para pedidos con envío a domicilio.';
     } else if (orderPaymentMode === 'asignar_deuda') {
-      if (!customer) {
+      if (!canSellOnCredit) {
+        validationError = 'Tu usuario no tiene permiso para asignar ventas o pedidos a crédito.';
+      } else if (!customer) {
         validationError = 'Selecciona un cliente para asignar la deuda de este pedido.';
-      } else if (customerPrefs.restrictOverdueCredit && customer.balance > 0) {
-        validationError = `Bloqueado por Preferencias: ${customer.name} tiene saldo vencido ($${customer.balance.toFixed(2)} MXN).`;
+      } else if (customerPrefs.restrictOverdueCredit && customerHasOverdueDebt) {
+        validationError = `Bloqueado por Preferencias: ${customer.name} tiene saldo vencido.`;
+      } else if (customerPrefs.creditMode === 'fixed') {
+        const effectiveLimit = customer.creditLimit > 0 ? customer.creditLimit : customerPrefs.defaultCreditLimit;
+        if (effectiveLimit > 0) {
+          const available = effectiveLimit - customer.balance;
+          if (total > available + 0.009) {
+            validationError = `Crédito disponible insuficiente ($${Math.max(0, available).toFixed(2)} MXN).`;
+          }
+        }
       }
     }
   } else {
     if (method === 'efectivo') {
-      paidAmount = cashNum;
-      if (cashNum < total - 0.009) {
-        remainingAmount = total - cashNum;
+      paidAmount = cashNum + walletAppliedAmount;
+      if (cashNum < netPayableTotal - 0.009) {
+        remainingAmount = netPayableTotal - cashNum;
         validationError = `Faltan $${remainingAmount.toFixed(2)} MXN por cubrir.`;
       } else {
-        changeAmount = Math.max(0, cashNum - total);
+        changeAmount = Math.max(0, cashNum - netPayableTotal);
       }
     } else if (method === 'fiado') {
       paidAmount = 0;
-      if (!customer) {
+      if (!canSellOnCredit) {
+        validationError = 'Tu usuario no tiene permiso para registrar ventas a crédito.';
+      } else if (!customer) {
         validationError = 'Asigna un cliente para registrar esta venta a crédito.';
-      } else if (customerPrefs.restrictOverdueCredit && customer.balance > 0) {
-        validationError = `Bloqueado por Preferencias: ${customer.name} tiene deuda pendiente ($${customer.balance.toFixed(2)} MXN) y la venta a crédito está restringida.`;
-      } else {
-        const available = customer.creditLimit - customer.balance;
-        if (total > available) {
-          validationError = `Crédito disponible insuficiente ($${available.toFixed(2)} MXN).`;
+      } else if (customerPrefs.restrictOverdueCredit && customerHasOverdueDebt) {
+        validationError = `Bloqueado por Preferencias: ${customer.name} tiene deuda vencida y la venta a crédito está restringida.`;
+      } else if (customerPrefs.creditMode === 'fixed') {
+        const effectiveLimit = customer.creditLimit > 0 ? customer.creditLimit : customerPrefs.defaultCreditLimit;
+        if (effectiveLimit > 0) {
+          const available = effectiveLimit - customer.balance;
+          if (total > available + 0.009) {
+            validationError = `Crédito disponible insuficiente ($${Math.max(0, available).toFixed(2)} MXN).`;
+          }
         }
       }
     } else if (method === 'mixto') {
-      paidAmount = mixTotal;
-      if (nonCashSum > total + 0.009) {
-        validationError = 'Los pagos con tarjeta/transferencia no pueden exceder el total de la venta.';
-      } else if (mixTotal < total - 0.009) {
-        remainingAmount = total - mixTotal;
+      paidAmount = mixTotal + walletAppliedAmount;
+      if (nonCashSum > netPayableTotal + 0.009) {
+        validationError = 'Los pagos con tarjeta/transferencia no pueden exceder el total por cubrir.';
+      } else if (mixTotal < netPayableTotal - 0.009) {
+        remainingAmount = netPayableTotal - mixTotal;
         validationError = `Faltan $${remainingAmount.toFixed(2)} MXN para completar el cobro.`;
       } else {
-        changeAmount = Math.max(0, mixTotal - total);
+        changeAmount = Math.max(0, mixTotal - netPayableTotal);
       }
     }
   }
@@ -321,9 +361,12 @@ export function PosCheckoutModal({
         general.businessName
       );
     } else {
+      const finalTicketHtml = tickets.printDuplicate
+        ? `${html}<div style="page-break-before:always;border-top:1px dashed #666;margin-top:14px;padding-top:10px;"><div style="text-align:center;font-weight:bold;font-size:10px;margin-bottom:6px;">--- COPIA DUPLICADO ---</div>${html}</div>`
+        : html;
       openThermalTicketDocument(
         `${info.isOrder ? 'Pedido' : 'Ticket'} ${liveSale?.folio || info.folio}`,
-        html,
+        finalTicketHtml,
         { paperWidthMm: tickets.paperWidthMm ?? 80, autoPrint: true }
       );
     }
@@ -362,15 +405,16 @@ export function PosCheckoutModal({
         dueDate: orderPaymentMode === 'asignar_deuda' ? computeDueIso(dueDays) : undefined,
       };
       const res = onCompleteSale(summary);
-      setCompleted({ ...summary, saleId: res?.saleId, saleNumber: res?.saleNumber });
+      const completedSummary = { ...summary, saleId: res?.saleId, saleNumber: res?.saleNumber };
+      setCompleted(completedSummary);
       if (tickets.autoPrintOnOrder) {
-        setTimeout(() => handlePrintTicket(summary), 180);
+        setTimeout(() => handlePrintTicket(completedSummary), 180);
       }
       return;
     }
 
     const folio = consumeNextSaleFolio(activeBranchName);
-    const splitPayments =
+    const baseSplit =
       method === 'mixto'
         ? [
             { method: 'Efectivo', amount: Math.max(0, mCash - changeAmount) },
@@ -378,9 +422,23 @@ export function PosCheckoutModal({
             { method: 'Tarjeta de Crédito', amount: mCredit },
             { method: 'Transferencia', amount: mTransfer },
           ].filter((p) => p.amount > 0.009)
-        : undefined;
+        : walletAppliedAmount > 0 && method !== 'fiado'
+          ? [
+              { method: 'Monedero Electrónico', amount: walletAppliedAmount },
+              ...(netPayableTotal > 0.009 ? [{ method: methodLabels[method], amount: netPayableTotal }] : []),
+            ]
+          : undefined;
+    const splitPayments =
+      method === 'mixto' && walletAppliedAmount > 0 && baseSplit
+        ? [{ method: 'Monedero Electrónico', amount: walletAppliedAmount }, ...baseSplit]
+        : baseSplit;
     const summary: PosCompletedSaleSummary = {
-      methodLabel: methodLabels[method],
+      methodLabel:
+        walletAppliedAmount > 0 && method !== 'fiado'
+          ? netPayableTotal <= 0.009
+            ? 'Monedero Electrónico'
+            : `${methodLabels[method]} + Monedero`
+          : methodLabels[method],
       paid: method === 'fiado' ? 0 : paidAmount,
       change: method === 'fiado' ? 0 : changeAmount,
       folio,
@@ -392,9 +450,10 @@ export function PosCheckoutModal({
       splitPayments,
     };
     const res = onCompleteSale(summary);
-    setCompleted({ ...summary, saleId: res?.saleId, saleNumber: res?.saleNumber });
+    const completedSummary = { ...summary, saleId: res?.saleId, saleNumber: res?.saleNumber };
+    setCompleted(completedSummary);
     if (tickets.autoPrintOnSale) {
-      setTimeout(() => handlePrintTicket(summary), 180);
+      setTimeout(() => handlePrintTicket(completedSummary), 180);
     }
   };
 
@@ -575,11 +634,21 @@ export function PosCheckoutModal({
                 ) : (
                   <button
                     type="button"
-                    onClick={onClose}
-                    className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3.5 rounded-xl border border-carbon-200 hover:bg-carbon-50 text-carbon-800 text-xs font-semibold cursor-pointer"
+                    onClick={() => {
+                      const text = encodeURIComponent(
+                        `Hola, gracias por tu compra en ${general.businessName}.\n` +
+                          `Folio: ${completed.folio}\n` +
+                          `Total: $${total.toFixed(2)} MXN (${completed.methodLabel})` +
+                          (completed.saleId
+                            ? `\nConsulta tu ticket o factura aquí: ${window.location.origin}/portal/venta/${completed.saleId}`
+                            : '')
+                      );
+                      window.open(`https://wa.me/?text=${text}`, '_blank', 'noopener,noreferrer');
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold cursor-pointer"
                   >
                     <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
-                    Listo
+                    Enviar WhatsApp
                   </button>
                 )}
               </div>
@@ -892,6 +961,30 @@ export function PosCheckoutModal({
                       {customer ? customer.name : '+ Asignar cliente'}
                     </button>
                   </div>
+                  {availableWallet > 0 && method !== 'fiado' && (
+                    <label className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-emerald-500/15 border border-emerald-400/30 px-3 py-2 cursor-pointer">
+                      <span className="text-[11px] font-semibold text-emerald-200">
+                        Usar Monedero (${availableWallet.toFixed(2)} disp.)
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={useWalletBalance}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setUseWalletBalance(checked);
+                          const nextNet = checked ? Math.max(0, total - Math.min(total, availableWallet)) : total;
+                          setCashTendered(nextNet.toFixed(2));
+                        }}
+                        className="h-4 w-4 accent-emerald-400 rounded cursor-pointer"
+                      />
+                    </label>
+                  )}
+                  {walletAppliedAmount > 0 && (
+                    <div className="flex justify-between text-emerald-300 font-semibold">
+                      <span>Abono con Monedero</span>
+                      <span>-${walletAppliedAmount.toFixed(2)}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 

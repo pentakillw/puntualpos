@@ -655,6 +655,7 @@ export interface PriceListsPreferences {
 export interface CustomerPreferences {
   creditMode: 'unlimited' | 'fixed';
   defaultCreditLimit: number;
+  defaultCreditDays?: number;
   restrictOverdueCredit: boolean;
   showPortalQrInTickets: boolean;
   showPortalQrInPdfs: boolean;

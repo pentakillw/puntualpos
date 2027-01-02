@@ -25,6 +25,7 @@ import {
   formatMXN,
   formatShortDate,
   openPrintableDocument,
+  openThermalTicketDocument,
   round2,
   type BranchName,
 } from '../../data/inventoryStore';
@@ -38,6 +39,7 @@ import {
 import { ConfirmModal, FilterDrawer, ResponsiveModal } from '../inventory/ui';
 import { SupervisorPinModal } from '../pos/PosSecurityModals';
 import { usePreferences, useTenantBranches } from '../../data/preferencesStore';
+import { parseCsvLine } from '../../lib/barcodeSvg';
 
 export type CashHubTab = 'caja' | 'cortes' | 'movimientos' | 'conciliacion' | 'metodos' | 'seguridad';
 
@@ -77,6 +79,7 @@ function MethodBreakdownModal({
   const cobros = sumCat('cobro');
   const ingresos = sumCat('ingreso');
   const retiros = sumCat('retiro') + sumCat('corte');
+  const gastos = sumCat('gasto');
   const devoluciones = sumCat('devolucion');
   const totalExpected = round2(list.reduce((s, m) => s + m.amount, 0));
 
@@ -141,6 +144,12 @@ function MethodBreakdownModal({
                   <span className="font-semibold text-carbon-800">Retiros</span>
                   <span className="font-bold text-rose-600 tabular-nums">{formatMXN(retiros)}</span>
                 </div>
+                {gastos !== 0 && (
+                  <div className="py-2.5 flex justify-between">
+                    <span className="font-semibold text-carbon-800">Gastos pagados de caja</span>
+                    <span className="font-bold text-rose-600 tabular-nums">{formatMXN(gastos)}</span>
+                  </div>
+                )}
               </>
             )}
             <div className="py-2.5 flex justify-between">
@@ -262,7 +271,18 @@ export function CashAndBankingModule({
   const [accName, setAccName] = useState('');
   const [accKind, setAccKind] = useState<BankAccount['kind']>('Cuenta Bancaria');
 
-  const { bankingPrefs, activeBranchName, registers, activeUser, cashSecurity, hasPermission } = usePreferences();
+  const {
+    general,
+    tickets,
+    bankingPrefs,
+    activeBranchName,
+    registers,
+    activeUser,
+    cashSecurity,
+    hasPermission,
+    canAccessBranch,
+    canAccessRegister,
+  } = usePreferences();
   const branchRegisters = registers.filter((r) => r.branchName === activeBranchName);
   const [selectedRegisterName, setSelectedRegisterName] = useState(
     () => branchRegisters.find((r) => r.isDefault)?.name || branchRegisters[0]?.name || 'Caja Principal'
@@ -272,10 +292,94 @@ export function CashAndBankingModule({
   const [shiftNotesInput, setShiftNotesInput] = useState('');
   const [shiftLoading, setShiftLoading] = useState(false);
   const [pendingWithdrawalPin, setPendingWithdrawalPin] = useState<{ amount: number; reason: string } | null>(null);
+  const [pendingDeleteCutPin, setPendingDeleteCutPin] = useState<(typeof cashCuts)[number] | null>(null);
   const [forcingShiftId, setForcingShiftId] = useState<string | null>(null);
   const activeShift = getActiveShift(activeBranchName, selectedRegisterName);
   const isBlindCut = cashSecurity.blindCashCut && activeUser?.role === 'limitado';
+  const canDeleteCashCut = activeUser?.role === 'propietario' || activeUser?.role === 'administrador';
   const actorLabel = activeUser ? `${activeUser.firstName} ${activeUser.lastName}`.trim() : CURRENT_USER;
+
+  // Cortes históricos filtrados por permisos de sucursal/caja, búsqueda y resultado
+  const filteredHistoricalCuts = useMemo(() => {
+    const q = cutQuery.trim().toLowerCase();
+    return cashCuts.filter((c) => {
+      if (!canAccessBranch(c.branch)) return false;
+      if (c.register && !canAccessRegister(c.register)) return false;
+      if (
+        q &&
+        !c.user.toLowerCase().includes(q) &&
+        !c.branch.toLowerCase().includes(q) &&
+        !c.register.toLowerCase().includes(q) &&
+        !(c.comments || '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (!isBlindCut) {
+        if (cutResultFilter === 'exact' && c.differenceTotal !== 0) return false;
+        if (cutResultFilter === 'surplus' && c.differenceTotal <= 0) return false;
+        if (cutResultFilter === 'missing' && c.differenceTotal >= 0) return false;
+      }
+      return true;
+    });
+  }, [cashCuts, canAccessBranch, canAccessRegister, cutQuery, cutResultFilter, isBlindCut]);
+
+  const buildHistoricalCutHtml = (cut: (typeof cashCuts)[number], isThermal: boolean) => {
+    const copyBanner = cashSecurity.markReprintedTicketsAsCopy
+      ? `<div style="text-align:center;font-weight:800;font-size:${isThermal ? '11px' : '12px'};padding:4px 8px;border:1px dashed #111;margin-bottom:8px;letter-spacing:1px;">*** COPIA REIMPRESA ***</div>`
+      : '';
+    const headerBlock = tickets.headerText
+      ? `<p style="text-align:center;font-size:11px;margin:0 0 6px;">${tickets.headerText}</p>`
+      : '';
+    const footerBlock = tickets.footerText
+      ? `<p style="text-align:center;font-size:10px;color:#52525b;margin-top:10px;">${tickets.footerText}</p>`
+      : '';
+    const rowsHtml = cut.lines
+      .map(
+        (l) => `<tr>
+          <td>${l.method}</td>
+          <td class="num">${formatMXN(l.counted)}</td>
+          <td class="num">${isBlindCut ? '••••' : formatMXN(l.expected)}</td>
+          <td class="num">${isBlindCut ? '••••' : formatMXN(l.difference)}</td>
+        </tr>`
+      )
+      .join('');
+    return `
+      ${copyBanner}
+      ${headerBlock}
+      <p style="margin:0 0 4px;"><strong>${general.businessName}</strong></p>
+      <p style="margin:0 0 8px;font-size:11px;">
+        <strong>Caja:</strong> ${cut.register} (${cut.branch})<br/>
+        <strong>Fecha:</strong> ${formatShortDate(cut.date)}<br/>
+        <strong>Realizado por:</strong> ${cut.user}
+      </p>
+      <table style="width:100%;border-collapse:collapse;font-size:${isThermal ? '10px' : '12px'};">
+        <thead>
+          <tr>
+            <th style="text-align:left;border-bottom:1px solid #ccc;padding:4px 2px;">Método</th>
+            <th class="num" style="text-align:right;border-bottom:1px solid #ccc;padding:4px 2px;">Contado</th>
+            <th class="num" style="text-align:right;border-bottom:1px solid #ccc;padding:4px 2px;">Esperado</th>
+            <th class="num" style="text-align:right;border-bottom:1px solid #ccc;padding:4px 2px;">Dif.</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+          <tr style="font-weight:800;border-top:1px solid #111;">
+            <td style="padding:5px 2px;">TOTAL</td>
+            <td class="num" style="text-align:right;padding:5px 2px;">${formatMXN(cut.countedTotal)}</td>
+            <td class="num" style="text-align:right;padding:5px 2px;">${isBlindCut ? '••••' : formatMXN(cut.expectedTotal)}</td>
+            <td class="num" style="text-align:right;padding:5px 2px;">${isBlindCut ? '••••' : formatMXN(cut.differenceTotal)}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div style="margin-top:8px;padding-top:6px;border-top:1px dashed #aaa;font-size:${isThermal ? '10px' : '12px'};">
+        <div>Efectivo al inicio: <strong>${formatMXN(cut.initialCash)}</strong></div>
+        <div>Retiro por corte: <strong>${formatMXN(cut.withdrawnAtCut)}</strong></div>
+        <div>Restante en caja: <strong>${formatMXN(cut.remainingCash)}</strong></div>
+        ${cut.comments ? `<div style="margin-top:4px;">Comentarios: ${cut.comments}</div>` : ''}
+      </div>
+      ${footerBlock}
+    `;
+  };
 
   // Movimientos abiertos SOLO de la sucursal y caja actual
   const openMovements = useMemo(
@@ -640,8 +744,9 @@ export function CashAndBankingModule({
                           onClick={() => {
                             setCutMoreOpen(false);
                             openPrintableDocument(
-                              `Corte de Caja — ${selectedCut.branch}`,
-                              `<p>Realizado por: ${selectedCut.user} · Esperado: ${formatMXN(selectedCut.expectedTotal)} · Contado: ${formatMXN(selectedCut.countedTotal)}</p>`
+                              `Corte de Caja — ${selectedCut.register} (${selectedCut.branch})${cashSecurity.markReprintedTicketsAsCopy ? ' [COPIA]' : ''}`,
+                              buildHistoricalCutHtml(selectedCut, false),
+                              general.businessName
                             );
                           }}
                           className="w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-carbon-50 cursor-pointer"
@@ -652,25 +757,27 @@ export function CashAndBankingModule({
                           type="button"
                           onClick={() => {
                             setCutMoreOpen(false);
-                            window.open(
-                              `https://wa.me/?text=${encodeURIComponent(`Corte de Caja ${selectedCut.branch}: Esperado ${formatMXN(selectedCut.expectedTotal)}, Contado ${formatMXN(selectedCut.countedTotal)}, Diferencia ${formatMXN(selectedCut.differenceTotal)}`)}`,
-                              '_blank'
-                            );
+                            const waMsg = isBlindCut
+                              ? `Corte de Caja ${selectedCut.register} (${selectedCut.branch}) · Contado: ${formatMXN(selectedCut.countedTotal)}`
+                              : `Corte de Caja ${selectedCut.register} (${selectedCut.branch}): Esperado ${formatMXN(selectedCut.expectedTotal)}, Contado ${formatMXN(selectedCut.countedTotal)}, Diferencia ${formatMXN(selectedCut.differenceTotal)}`;
+                            window.open(`https://wa.me/?text=${encodeURIComponent(waMsg)}`, '_blank');
                           }}
                           className="w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-carbon-50 cursor-pointer"
                         >
                           <MessageCircle className="h-3.5 w-3.5 text-emerald-600" /> Enviar por WhatsApp
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCutMoreOpen(false);
-                            setCutDeleteConfirm(true);
-                          }}
-                          className="w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-rose-50 text-rose-600 font-semibold cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" /> Eliminar Corte
-                        </button>
+                        {canDeleteCashCut && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCutMoreOpen(false);
+                              setCutDeleteConfirm(true);
+                            }}
+                            className="w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-rose-50 text-rose-600 font-semibold cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Eliminar Corte
+                          </button>
+                        )}
                       </div>
                     </>
                   )}
@@ -689,9 +796,10 @@ export function CashAndBankingModule({
                 <button
                   type="button"
                   onClick={() =>
-                    openPrintableDocument(
-                      `Ticket Corte de Caja`,
-                      `<p><strong>${selectedCut.register}</strong> (${selectedCut.branch})</p><p>Esperado: ${formatMXN(selectedCut.expectedTotal)} · Recuento: ${formatMXN(selectedCut.countedTotal)}</p>`
+                    openThermalTicketDocument(
+                      `Corte de Caja ${selectedCut.register}${cashSecurity.markReprintedTicketsAsCopy ? ' (COPIA)' : ''}`,
+                      buildHistoricalCutHtml(selectedCut, true),
+                      { paperWidthMm: tickets.paperWidthMm ?? 80, autoPrint: true }
                     )
                   }
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-carbon-950 text-white text-xs font-bold hover:bg-emerald-600 cursor-pointer"
@@ -717,16 +825,23 @@ export function CashAndBankingModule({
                       <tr
                         key={l.method}
                         onClick={() => {
+                          if (isBlindCut) return;
                           setBreakdownMethod(l.method);
                           setBreakdownMovs(moneyMovements.filter((m) => m.cutId === selectedCut.id));
                         }}
-                        className="hover:bg-carbon-50 cursor-pointer"
+                        className={`hover:bg-carbon-50 ${isBlindCut ? '' : 'cursor-pointer'}`}
                       >
                         <td className="px-4 py-3 font-bold text-carbon-900">{l.method}</td>
                         <td className="px-4 py-3 text-right font-semibold tabular-nums">{formatMXN(l.counted)}</td>
-                        <td className="px-4 py-3 text-right text-carbon-600 tabular-nums">{formatMXN(l.expected)}</td>
+                        <td className="px-4 py-3 text-right text-carbon-600 tabular-nums">
+                          {isBlindCut ? '••••' : formatMXN(l.expected)}
+                        </td>
                         <td className="px-4 py-3 text-right">
-                          {l.difference === 0 ? (
+                          {isBlindCut ? (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 text-[10px] font-bold">
+                              Corte ciego
+                            </span>
+                          ) : l.difference === 0 ? (
                             <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
                               Sin diferencia
                             </span>
@@ -745,8 +860,12 @@ export function CashAndBankingModule({
                     <tr className="bg-carbon-50 font-extrabold">
                       <td className="px-4 py-3">Total</td>
                       <td className="px-4 py-3 text-right tabular-nums">{formatMXN(selectedCut.countedTotal)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums">{formatMXN(selectedCut.expectedTotal)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums">{formatMXN(selectedCut.differenceTotal)}</td>
+                      <td className="px-4 py-3 text-right tabular-nums">
+                        {isBlindCut ? '••••' : formatMXN(selectedCut.expectedTotal)}
+                      </td>
+                      <td className="px-4 py-3 text-right tabular-nums">
+                        {isBlindCut ? '••••' : formatMXN(selectedCut.differenceTotal)}
+                      </td>
                     </tr>
                   </tbody>
                 </table>
@@ -783,13 +902,16 @@ export function CashAndBankingModule({
               open={cutDeleteConfirm}
               onClose={() => setCutDeleteConfirm(false)}
               title="¿Eliminar corte de caja?"
-              message="Se eliminará el registro histórico de este corte."
-              confirmLabel="Eliminar"
+              message="Esta acción altera el historial financiero. Se solicitará autorización con PIN Master y quedará registrada en la bitácora de auditoría."
+              confirmLabel="Continuar con PIN Master"
               tone="danger"
               onConfirm={() => {
-                deleteCashCut(selectedCut.id);
-                setSelectedCutId(null);
-                onNotify('Corte de caja eliminado.');
+                setCutDeleteConfirm(false);
+                if (!canDeleteCashCut) {
+                  onNotify('Solo propietarios o administradores pueden eliminar cortes históricos.');
+                  return;
+                }
+                setPendingDeleteCutPin(selectedCut);
               }}
             />
           </div>
@@ -801,13 +923,19 @@ export function CashAndBankingModule({
                 onClick={() =>
                   downloadCsv(
                     `puntualpos-cortes-${new Date().toISOString().slice(0, 10)}.csv`,
-                    ['Fecha', 'Caja', 'Realizado por', 'Total Esperado', 'Diferencia', 'Comentarios'],
-                    cashCuts.map((c) => [formatShortDate(c.date), `${c.register} (${c.branch})`, c.user, c.expectedTotal, c.differenceTotal, c.comments || ''])
+                    isBlindCut
+                      ? ['Fecha', 'Caja', 'Realizado por', 'Total Contado', 'Comentarios']
+                      : ['Fecha', 'Caja', 'Realizado por', 'Total Contado', 'Total Esperado', 'Diferencia', 'Comentarios'],
+                    filteredHistoricalCuts.map((c) =>
+                      isBlindCut
+                        ? [formatShortDate(c.date), `${c.register} (${c.branch})`, c.user, c.countedTotal, c.comments || '']
+                        : [formatShortDate(c.date), `${c.register} (${c.branch})`, c.user, c.countedTotal, c.expectedTotal, c.differenceTotal, c.comments || '']
+                    )
                   )
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-carbon-200 text-xs font-semibold text-carbon-700 cursor-pointer"
               >
-                <Download className="h-3.5 w-3.5" /> Exportar
+                <Download className="h-3.5 w-3.5" /> Exportar ({filteredHistoricalCuts.length})
               </button>
               <button
                 type="button"
@@ -854,16 +982,7 @@ export function CashAndBankingModule({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-carbon-100">
-                    {cashCuts
-                      .filter((c) => {
-                        if (cutQuery.trim() && !c.user.toLowerCase().includes(cutQuery.toLowerCase()) && !c.branch.toLowerCase().includes(cutQuery.toLowerCase()))
-                          return false;
-                        if (cutResultFilter === 'exact' && c.differenceTotal !== 0) return false;
-                        if (cutResultFilter === 'surplus' && c.differenceTotal <= 0) return false;
-                        if (cutResultFilter === 'missing' && c.differenceTotal >= 0) return false;
-                        return true;
-                      })
-                      .map((c) => (
+                    {filteredHistoricalCuts.map((c) => (
                         <tr
                           key={c.id}
                           onClick={() => setSelectedCutId(c.id)}
@@ -872,9 +991,15 @@ export function CashAndBankingModule({
                           <td className="px-4 py-3 font-bold text-emerald-700">{formatShortDate(c.date)}</td>
                           <td className="px-4 py-3 text-carbon-700">{c.register} ({c.branch})</td>
                           <td className="px-4 py-3 text-carbon-600">{c.user}</td>
-                          <td className="px-4 py-3 text-right font-bold tabular-nums">{formatMXN(c.expectedTotal)}</td>
+                          <td className="px-4 py-3 text-right font-bold tabular-nums">
+                            {isBlindCut ? '••••' : formatMXN(c.expectedTotal)}
+                          </td>
                           <td className="px-4 py-3 text-right">
-                            {c.differenceTotal === 0 ? (
+                            {isBlindCut ? (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 text-[10px] font-bold">
+                                Corte ciego
+                              </span>
+                            ) : c.differenceTotal === 0 ? (
                               <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
                                 Sin diferencia
                               </span>
@@ -1488,45 +1613,78 @@ export function CashAndBankingModule({
         </div>
       </ResponsiveModal>
 
-      {/* Modal Importar Extracto Bancario (Página 61) */}
+      {/* Modal Importar Extracto Bancario (CSV real + periodo actual) */}
       <ResponsiveModal
         open={importExtractOpen}
         onClose={() => setImportExtractOpen(false)}
-        title="Importar Extracto"
-        subtitle={selectedBankAccount ? `Extracto de ${selectedBankAccount.name} · Diciembre 2026` : ''}
+        title="Importar Extracto Bancario"
+        subtitle={
+          selectedBankAccount
+            ? `Extracto de ${selectedBankAccount.name} · ${new Date().toLocaleDateString('es-MX', { month: 'long', year: 'numeric' })}`
+            : ''
+        }
         maxWidth="max-w-md"
         footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setImportExtractOpen(false)}
-              className="px-4 py-2 rounded-xl border border-carbon-200 bg-white text-xs font-semibold text-carbon-700 cursor-pointer"
-            >
-              Cancelar
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!selectedBankAccount) return;
-                importBankStatements(selectedBankAccount.id, '2026-12', [
-                  { date: '28/12/2026', description: 'ABONO TERMINAL VENTA #8', amount: 151.4 },
-                  { date: '27/12/2026', description: 'TRANSFERENCIA SPEI CLIENTE WEZZER', amount: 151.4 },
-                  { date: '26/12/2026', description: 'COMISION TERMINAL BANCARIA', amount: -18.5 },
-                ]);
-                setImportExtractOpen(false);
-                onNotify('Extracto importado con 3 movimientos listos para conciliar.');
-              }}
-              className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer"
-            >
-              Importar Extracto Demo
-            </button>
-          </>
+          <button
+            type="button"
+            onClick={() => setImportExtractOpen(false)}
+            className="px-4 py-2 rounded-xl border border-carbon-200 bg-white text-xs font-semibold text-carbon-700 cursor-pointer"
+          >
+            Cerrar
+          </button>
         }
       >
-        <div className="p-6 rounded-2xl border-2 border-dashed border-carbon-200 text-center space-y-2 text-xs">
-          <Upload className="h-7 w-7 text-emerald-600 mx-auto" />
-          <p className="font-bold text-carbon-900">Carga un PDF, PNG, JPG, CSV o Excel</p>
-          <p className="text-carbon-500">O presiona «Importar Extracto Demo» para probar la conciliación ahora mismo.</p>
+        <div className="space-y-3 text-xs">
+          <label className="block p-6 rounded-2xl border-2 border-dashed border-carbon-300 hover:border-emerald-500 text-center space-y-2 cursor-pointer transition-colors">
+            <Upload className="h-7 w-7 text-emerald-600 mx-auto" />
+            <p className="font-bold text-carbon-900">Seleccionar archivo .CSV del banco</p>
+            <p className="text-carbon-500">Columnas esperadas: Fecha, Descripción, Monto (positivo = abono, negativo = cargo/comisión)</p>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file || !selectedBankAccount) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  const text = String(reader.result || '');
+                  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+                  const rows: { date: string; description: string; amount: number }[] = [];
+                  for (const line of lines.slice(1)) {
+                    const cols = parseCsvLine(line);
+                    const date = cols[0] || new Date().toLocaleDateString('es-MX');
+                    const description = cols[1] || 'Movimiento bancario';
+                    const rawAmt = Number(String(cols[2] || '0').replace(/[^0-9.-]/g, ''));
+                    if (Number.isFinite(rawAmt) && rawAmt !== 0) {
+                      rows.push({ date, description, amount: round2(rawAmt) });
+                    }
+                  }
+                  if (rows.length === 0) {
+                    onNotify('No se encontraron movimientos válidos en el archivo CSV.');
+                    return;
+                  }
+                  const periodKey = new Date().toISOString().slice(0, 7);
+                  importBankStatements(selectedBankAccount.id, periodKey, rows);
+                  setImportExtractOpen(false);
+                  onNotify(`Extracto importado (${rows.length} movimientos) para ${periodKey}.`);
+                };
+                reader.readAsText(file);
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() =>
+              downloadCsv('plantilla-extracto-bancario.csv', ['Fecha', 'Descripcion', 'Monto'], [
+                [new Date().toLocaleDateString('es-MX'), 'ABONO TERMINAL POS', '1250.00'],
+                [new Date().toLocaleDateString('es-MX'), 'COMISION BANCARIA', '-24.50'],
+              ])
+            }
+            className="inline-flex items-center gap-1.5 font-bold text-emerald-700 hover:underline cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" /> Descargar plantilla CSV de extracto
+          </button>
         </div>
       </ResponsiveModal>
 
@@ -1929,6 +2087,44 @@ export function CashAndBankingModule({
           });
           onNotify(`Retiro de ${formatMXN(pendingWithdrawalPin.amount)} autorizado por ${authorizedByName}.`);
           setPendingWithdrawalPin(null);
+        }}
+      />
+
+      {/* PIN Master obligatorio para eliminar Corte Histórico + Auditoría crítica */}
+      <SupervisorPinModal
+        open={pendingDeleteCutPin !== null}
+        title="Autorizar Eliminación de Corte Histórico"
+        description={
+          pendingDeleteCutPin
+            ? `Eliminar corte de ${pendingDeleteCutPin.register} (${pendingDeleteCutPin.branch}) del ${formatShortDate(pendingDeleteCutPin.date)} por ${formatMXN(pendingDeleteCutPin.countedTotal)}.`
+            : undefined
+        }
+        requireReason
+        reasonPlaceholder="Motivo obligatorio de eliminación del corte histórico"
+        onCancel={() => setPendingDeleteCutPin(null)}
+        onAuthorized={({ authorizedByName, reason }) => {
+          if (!pendingDeleteCutPin) return;
+          const target = pendingDeleteCutPin;
+          deleteCashCut(target.id);
+          logSecurityEvent({
+            branchName: target.branch,
+            registerName: target.register,
+            action: 'delete_cash_cut',
+            severity: 'critical',
+            actorName: actorLabel,
+            authorizedByName,
+            reason: reason || 'Eliminación de corte histórico',
+            details: {
+              cutId: target.id,
+              cutDate: target.date,
+              expectedTotal: target.expectedTotal,
+              countedTotal: target.countedTotal,
+              differenceTotal: target.differenceTotal,
+            },
+          });
+          setSelectedCutId(null);
+          setPendingDeleteCutPin(null);
+          onNotify(`Corte histórico eliminado con autorización de ${authorizedByName} y registrado en auditoría.`);
         }}
       />
     </div>

@@ -1,27 +1,37 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import { Loader2, ShieldAlert } from 'lucide-react';
 import { ScrollToTop } from './components/ScrollToTop';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import LandingPage from './pages/LandingPage';
-import ProductPage from './pages/ProductPage';
-import IndustryPage from './pages/IndustryPage';
-import PricingPage from './pages/PricingPage';
-import PartnersPage from './pages/PartnersPage';
 import AuthPage from './pages/AuthPage';
-import DashboardAppPage from './pages/DashboardAppPage';
-import PosPage from './pages/PosPage';
-import ClientPortalPage from './pages/ClientPortalPage';
-import PublicStorePage from './pages/PublicStorePage';
-import SuperAdminPage from './pages/SuperAdminPage';
 import { AuthProvider, useAuth } from './data/authStore';
 import { InventoryProvider } from './data/inventoryStore';
 import { BusinessProvider } from './data/businessStore';
 import { PreferencesProvider, usePreferences } from './data/preferencesStore';
 import { verifySuperAdminRole } from './lib/superAdminApi';
 
+const ProductPage = lazy(() => import('./pages/ProductPage'));
+const IndustryPage = lazy(() => import('./pages/IndustryPage'));
+const PricingPage = lazy(() => import('./pages/PricingPage'));
+const PartnersPage = lazy(() => import('./pages/PartnersPage'));
+const DashboardAppPage = lazy(() => import('./pages/DashboardAppPage'));
+const PosPage = lazy(() => import('./pages/PosPage'));
+const ClientPortalPage = lazy(() => import('./pages/ClientPortalPage'));
+const PublicStorePage = lazy(() => import('./pages/PublicStorePage'));
+const SuperAdminPage = lazy(() => import('./pages/SuperAdminPage'));
+
+function RouteLoader() {
+  return (
+    <div className="min-h-screen bg-canvas flex flex-col items-center justify-center gap-3 text-carbon-600">
+      <Loader2 className="h-7 w-7 animate-spin text-emerald-600" />
+      <p className="text-xs font-semibold">Cargando módulo…</p>
+    </div>
+  );
+}
+
 function ProtectedRoute({ children, requireBackoffice = false }: { children: ReactNode; requireBackoffice?: boolean }) {
-  const { configured, loading, isAuthenticated } = useAuth();
+  const { configured, loading, isAuthenticated, isSuperAdmin, subscription, signOut } = useAuth();
   const { hasPermission, cashSecurity } = usePreferences();
 
   if (loading) {
@@ -35,6 +45,46 @@ function ProtectedRoute({ children, requireBackoffice = false }: { children: Rea
 
   if (configured && !isAuthenticated) {
     return <Navigate to="/login" replace />;
+  }
+
+  // Bloqueo de suscripción suspendida o cancelada (no afecta a Super-Admins)
+  if (
+    configured &&
+    isAuthenticated &&
+    !isSuperAdmin &&
+    subscription &&
+    (subscription.status === 'suspended' || subscription.status === 'cancelled')
+  ) {
+    return (
+      <div className="min-h-screen bg-canvas flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl bg-white border border-carbon-200 shadow-xl p-8 text-center space-y-4">
+          <div className="h-12 w-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
+            <ShieldAlert className="h-6 w-6" />
+          </div>
+          <h1 className="font-display text-lg font-extrabold text-carbon-950">
+            Cuenta {subscription.status === 'suspended' ? 'suspendida temporalmente' : 'cancelada'}
+          </h1>
+          <p className="text-xs text-carbon-600 leading-relaxed">
+            Tu suscripción de PuntualPOS requiere atención para reanudar la operación del punto de venta. Tus datos e historial permanecen seguros.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2 justify-center pt-2">
+            <Link
+              to="/precios"
+              className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-carbon-950 hover:bg-emerald-600 text-white text-xs font-bold transition-colors"
+            >
+              Ver planes y reactivar
+            </Link>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-carbon-200 hover:bg-carbon-50 text-carbon-700 text-xs font-bold transition-colors cursor-pointer"
+            >
+              Cerrar sesión
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   // Modo Kiosco: si el usuario no tiene permiso para salir de caja al panel administrativo, mantenerlo en /app/pos
@@ -122,6 +172,7 @@ export default function App() {
           <InventoryProvider>
             <BusinessProvider>
               <ScrollToTop />
+              <Suspense fallback={<RouteLoader />}>
               <Routes>
                 <Route path="/" element={<LandingPage />} />
                 <Route path="/producto/:slug" element={<ProductPage />} />
@@ -161,6 +212,7 @@ export default function App() {
                 <Route path="/tienda/:slug" element={<PublicStorePage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
+              </Suspense>
             </BusinessProvider>
           </InventoryProvider>
         </PreferencesProvider>

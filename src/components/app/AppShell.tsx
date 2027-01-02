@@ -176,7 +176,7 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const navigate = useNavigate();
-  const { isAuthenticated, isSuperAdmin, superAdminChecked, profile, syncStatus, signOut } = useAuth();
+  const { isAuthenticated, isSuperAdmin, superAdminChecked, profile, organization, subscription, syncStatus, signOut } = useAuth();
   const showSystemAdminButton = isAuthenticated && superAdminChecked && isSuperAdmin;
   const {
     general,
@@ -194,7 +194,7 @@ export function AppShell({
     productPrefs,
     bankingPrefs,
   } = usePreferences();
-  const { sales, customers, invoices, moneyMovements, getUserOpenShift } = useBusiness();
+  const { sales, customers, invoices, moneyMovements, getUserOpenShift, getActiveShift } = useBusiness();
   const { products } = useInventory();
   const [collapsed, setCollapsed] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -351,30 +351,108 @@ export function AppShell({
     }
   }, [paletteOpen]);
 
+  const activeShift = useMemo(
+    () => getActiveShift(branch as BranchName, activeRegister),
+    [getActiveShift, branch, activeRegister]
+  );
+  const activeShiftOpenedTime = useMemo(() => {
+    if (!activeShift?.openedAt) return null;
+    const d = new Date(activeShift.openedAt);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', hour12: false });
+  }, [activeShift?.openedAt]);
+
+  const liveRadarCount = useMemo(() => {
+    let count = 0;
+    if (products.length === 0) count++;
+    if (lowStockProducts.length > 0) count++;
+    if (totalDebtAmount > 0) count++;
+    if (undeliveredCount > 0) count++;
+    const uninvoicedPaid = sales.filter((s) => s.paymentStatus === 'pagada' && !s.invoiceId).length;
+    if (uninvoicedPaid > 0) count++;
+    return count;
+  }, [products.length, lowStockProducts.length, totalDebtAmount, undeliveredCount, sales]);
+
+  const planBadgeInfo = useMemo(() => {
+    const planRaw = subscription?.plan || organization?.plan || 'trial';
+    const statusRaw = subscription?.status || (planRaw === 'trial' ? 'trialing' : 'active');
+    const endRaw = subscription?.current_period_end || organization?.trial_ends_at;
+    let daysLeft = 14;
+    if (endRaw) {
+      const diff = Math.ceil((new Date(endRaw).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+      daysLeft = Math.max(0, diff);
+    }
+    const labelMap: Record<string, string> = {
+      trial: 'Prueba gratuita',
+      emprendedor: 'Plan Emprendedor',
+      crecimiento: 'Plan Crecimiento',
+      empresarial: 'Plan Empresarial',
+      personalizado: 'Plan Personalizado',
+    };
+    const label = statusRaw === 'trialing' ? 'Prueba gratuita' : labelMap[planRaw] || `Plan ${planRaw}`;
+    const pct = statusRaw === 'trialing' ? Math.min(100, Math.max(8, Math.round(((14 - Math.min(14, daysLeft)) / 14) * 100))) : 100;
+    return { label, daysLeft, isTrial: statusRaw === 'trialing', pct };
+  }, [subscription, organization]);
+
+  const dynamicCommands = useMemo<Command[]>(() => {
+    const permCheck = (id: string): boolean => {
+      if (id === 'action:venta') return hasPermission('ventas.pos.vender');
+      if (id === 'action:producto') return hasPermission('productos.crear');
+      if (id === 'action:compra') return hasPermission('compras.ver');
+      if (id === 'action:factura') return hasPermission('facturas.facturar') || hasPermission('facturas.ver');
+      if (id === 'action:corte') return hasPermission('cajas.ver_actual') || hasPermission('cajas.cortes');
+      if (id === 'action:cliente') return hasPermission('clientes.ver');
+      if (id === 'nav:pedidos') return hasPermission('ventas.pasadas.ver');
+      if (id === 'nav:existencias') return hasPermission('productos.ver');
+      if (id === 'nav:cobranza') return hasPermission('clientes.ver');
+      if (id === 'nav:finanzas') return hasPermission('reportes.finanzas') || hasPermission('reportes.ventas');
+      if (id === 'nav:preferencias') return activeUser?.role !== 'limitado';
+      return true;
+    };
+    return commands
+      .filter((c) => permCheck(c.id))
+      .map((c) => {
+        if (c.id === 'nav:pedidos') {
+          return { ...c, hint: undeliveredCount > 0 ? `${undeliveredCount} por entregar` : 'Todo entregado' };
+        }
+        if (c.id === 'nav:existencias') {
+          return { ...c, hint: lowStockProducts.length > 0 ? `${lowStockProducts.length} por agotarse` : 'Stock saludable' };
+        }
+        if (c.id === 'nav:cobranza') {
+          return { ...c, hint: totalDebtAmount > 0 ? `${formatMXN(totalDebtAmount)} por cobrar` : 'Sin saldos pendientes' };
+        }
+        return c;
+      });
+  }, [hasPermission, activeUser?.role, undeliveredCount, lowStockProducts.length, totalDebtAmount]);
+
   const filteredCommands = useMemo(() => {
     const q = paletteQuery.trim().toLowerCase();
-    if (!q) return commands;
-    return commands.filter(
+    if (!q) return dynamicCommands;
+    return dynamicCommands.filter(
       (c) => c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q)
     );
-  }, [paletteQuery]);
+  }, [paletteQuery, dynamicCommands]);
 
   const answerFor = (prompt: string) => {
     const p = prompt.toLowerCase();
-    const totalSalesAmt = round2(sales.reduce((s, x) => s + x.total, 0));
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const wantsToday = p.includes('hoy') || p.includes('día') || p.includes('dia');
+    const scopedSales = wantsToday ? sales.filter((s) => (s.date || '').startsWith(todayIso)) : sales;
+    const totalSalesAmt = round2(scopedSales.reduce((s, x) => s + x.total, 0));
     const totalCostAmt = round2(
-      sales.reduce((s, x) => s + x.items.reduce((a, it) => a + it.unitCost * it.quantity, 0), 0)
+      scopedSales.reduce((s, x) => s + x.items.reduce((a, it) => a + it.unitCost * it.quantity, 0), 0)
     );
     const totalProfit = round2(totalSalesAmt - totalCostAmt);
     const marginPct = totalSalesAmt > 0 ? ((totalProfit / totalSalesAmt) * 100).toFixed(1) : '0.0';
     const openCash = round2(
       moneyMovements
-        .filter((m) => !m.cutId && m.method === 'Efectivo')
+        .filter((m) => !m.cutId && m.method === 'Efectivo' && m.branch === branch && m.register === activeRegister)
         .reduce((s, m) => s + m.amount, 0)
     );
 
     if (p.includes('gan')) {
-      return `Llevas ${formatMXN(totalSalesAmt)} en ${sales.length} ventas registradas y ${formatMXN(totalProfit)} de ganancia estimada (${marginPct}% de margen neto).`;
+      const scopeLabel = wantsToday ? 'Hoy llevas' : 'Llevas';
+      return `${scopeLabel} ${formatMXN(totalSalesAmt)} en ${scopedSales.length} venta(s) y ${formatMXN(totalProfit)} de ganancia estimada (${marginPct}% de margen bruto).`;
     }
     if (p.includes('acab') || p.includes('agot') || p.includes('stock')) {
       if (lowStockProducts.length === 0) {
@@ -549,12 +627,18 @@ export function AppShell({
           <div className="flex items-center justify-between text-[11px]">
             <span className="flex items-center gap-1.5 font-semibold text-carbon-100 truncate">
               <span className="relative flex h-2 w-2 shrink-0">
-                <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60 animate-ping" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                {activeShift && (
+                  <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60 animate-ping" />
+                )}
+                <span className={`relative inline-flex h-2 w-2 rounded-full ${activeShift ? 'bg-emerald-400' : 'bg-amber-400'}`} />
               </span>
-              <span className="truncate">{activeRegister} abierta</span>
+              <span className="truncate">
+                {activeShift ? `${activeRegister} abierta` : `${activeRegister} sin turno`}
+              </span>
             </span>
-            <span className="font-mono text-carbon-400 tabular-nums">08:02</span>
+            <span className="font-mono text-carbon-400 tabular-nums">
+              {activeShiftOpenedTime || '--:--'}
+            </span>
           </div>
           <div className="flex items-center justify-between text-[11px] text-carbon-400">
             <span className="flex items-center gap-1.5">
@@ -646,9 +730,9 @@ export function AppShell({
                       />
                       {!isCollapsed && <span className="flex-1 text-left truncate">{item.label}</span>}
 
-                      {!isCollapsed && isHome && (
+                      {!isCollapsed && isHome && liveRadarCount > 0 && (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-400/15 ring-1 ring-emerald-400/30 text-emerald-300 text-[10px] font-bold">
-                          <Radar className="h-2.5 w-2.5" />5
+                          <Radar className="h-2.5 w-2.5" />{liveRadarCount}
                         </span>
                       )}
                       {!isCollapsed && item.shortcut && (
@@ -734,11 +818,16 @@ export function AppShell({
             className="group relative block overflow-hidden rounded-xl bg-gradient-to-br from-emerald-500/[0.14] via-white/[0.03] to-transparent ring-1 ring-emerald-400/20 p-3 hover:ring-emerald-400/40 transition"
           >
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-semibold text-white">Prueba gratuita</span>
-              <span className="font-mono text-emerald-300 tabular-nums">14 días</span>
+              <span className="font-semibold text-white truncate">{planBadgeInfo.label}</span>
+              <span className="font-mono text-emerald-300 tabular-nums shrink-0">
+                {planBadgeInfo.isTrial ? `${planBadgeInfo.daysLeft} días` : 'Activo'}
+              </span>
             </div>
             <div className="mt-2 h-1 w-full rounded-full bg-white/10 overflow-hidden">
-              <div className="h-full w-1/3 rounded-full bg-gradient-to-r from-emerald-500 to-emerald-300" />
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-300"
+                style={{ width: `${planBadgeInfo.pct}%` }}
+              />
             </div>
             <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300 group-hover:text-emerald-200">
               Elegir mi plan <ArrowRight className="h-3 w-3 transition-transform group-hover:translate-x-0.5" />
@@ -766,9 +855,9 @@ export function AppShell({
           </button>
           <button
             type="button"
-            onClick={() => setAssistantOpen(true)}
+            onClick={() => onSelectSection('sugerencias')}
             className="p-2 rounded-lg text-carbon-400 hover:text-white hover:bg-white/[0.05] cursor-pointer"
-            title="Ayuda y soporte"
+            title="Ayuda y soporte (Tickets)"
           >
             <HelpCircle className="h-4 w-4" />
           </button>
@@ -914,10 +1003,10 @@ export function AppShell({
                     <p className="text-xs font-bold text-white">{userName}</p>
                     <p className="text-[11px] text-carbon-400 truncate">{userEmail}</p>
                   </div>
-                  {users.length > 1 && (
+                  {import.meta.env.DEV && users.length > 1 && (
                     <div className="px-3 py-2 border-b border-white/[0.06] space-y-1">
                       <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-carbon-500">
-                        Cambiar usuario (probar permisos)
+                        Cambiar usuario (solo DEV)
                       </p>
                       {users.map((u) => {
                         const isCurr = activeUser?.id === u.id;

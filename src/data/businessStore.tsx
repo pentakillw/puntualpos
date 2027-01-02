@@ -863,7 +863,7 @@ interface BusinessContextValue extends BusinessState {
   addQuote: (payload: Omit<QuoteRecord, 'id' | 'number' | 'history'>) => QuoteRecord;
   updateQuote: (id: string, patch: Partial<QuoteRecord>) => void;
   addQuoteComment: (id: string, comment: string) => void;
-  convertQuoteToSale: (id: string) => SaleRecord | null;
+  convertQuoteToSale: (id: string, folioOverride?: string) => SaleRecord | null;
   deleteQuote: (id: string) => void;
   // Promociones
   addPromotion: (p: Omit<Promotion, 'id' | 'createdAt' | 'createdBy'>) => Promotion;
@@ -1377,17 +1377,42 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
         }
       }
       const nextMovs = generatedMovs.length > 0 ? [...generatedMovs, ...prev.moneyMovements] : prev.moneyMovements;
-      const meetsWalletMin =
-        !prev.walletConfig.minPurchaseEnabled ||
-        created.paidAmount >= (prev.walletConfig.minPurchaseAmount ?? 0);
-      const nextCustomers =
-        created.customerId && prev.walletConfig.enabled && created.paidAmount > 0 && meetsWalletMin
-          ? prev.customers.map((c) =>
-              c.id === created.customerId && c.walletEnabled
-                ? { ...c, walletBalance: round2(c.walletBalance + (created.paidAmount * prev.walletConfig.cashbackPercent) / 100) }
-                : c
-            )
-          : prev.customers;
+      const walletRedeemed = round2(
+        (created.payments || [])
+          .filter((p) => (p.method || '').toLowerCase().includes('monedero'))
+          .reduce((s, p) => s + p.amount, 0)
+      );
+      const netCashbackBase = Math.max(0, round2(created.paidAmount - walletRedeemed));
+      const wc = prev.walletConfig;
+      const branchAllowed = !wc.limitBranchesEnabled || !wc.allowedBranches?.length || wc.allowedBranches.includes(created.branch);
+      const meetsWalletMin = !wc.minPurchaseEnabled || created.paidAmount >= (wc.minPurchaseAmount ?? 0);
+      const nextCustomers = created.customerId
+        ? prev.customers.map((c) => {
+            if (c.id !== created.customerId) return c;
+            let nextBal = Math.max(0, round2(c.walletBalance - walletRedeemed));
+            const priceListAllowed =
+              !wc.limitPriceListsEnabled ||
+              !wc.allowedPriceLists?.length ||
+              wc.allowedPriceLists.includes(c.priceList || 'Público');
+            if (wc.enabled && c.walletEnabled && netCashbackBase > 0 && meetsWalletMin && branchAllowed && priceListAllowed) {
+              // Evaluar reglas especiales por producto si existen
+              let earned = 0;
+              if (wc.specialProductEnabled && wc.specialProductPercents && Object.keys(wc.specialProductPercents).length > 0) {
+                for (const it of created.items) {
+                  const pct = wc.specialProductPercents[it.productId] ?? wc.cashbackPercent;
+                  earned += (it.unitPrice * it.quantity * pct) / 100;
+                }
+                if (created.total > 0 && walletRedeemed > 0) {
+                  earned = earned * (netCashbackBase / created.total);
+                }
+              } else {
+                earned = (netCashbackBase * wc.cashbackPercent) / 100;
+              }
+              nextBal = round2(nextBal + Math.max(0, earned));
+            }
+            return { ...c, walletBalance: nextBal };
+          })
+        : prev.customers;
 
       return {
         ...prev,
@@ -1833,7 +1858,7 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
                 type: 'salida',
                 category: 'devolucion',
                 amount: -Math.abs(target.paidAmount),
-                register: 'Caja Principal',
+                register: target.payments?.[0]?.register || 'Caja Principal',
                 branch: target.branch,
                 user: actorName,
               },
@@ -1975,10 +2000,11 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  const convertQuoteToSale = (id: string): SaleRecord | null => {
+  const convertQuoteToSale = (id: string, folioOverride?: string): SaleRecord | null => {
     const target = state.quotes.find((q) => q.id === id);
     if (!target || target.status === 'vendida') return null;
     const sale = completePosSaleAtomic({
+      folio: folioOverride,
       branch: target.branch,
       date: new Date().toISOString(),
       customerId: target.customerId,

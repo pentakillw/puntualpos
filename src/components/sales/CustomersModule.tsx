@@ -41,6 +41,7 @@ import {
 } from '../../data/businessStore';
 import { ConfirmModal, FilterDrawer, ResponsiveModal } from '../inventory/ui';
 import { CustomerFormModal } from './CustomerFormModal';
+import { parseCsvLine } from '../../lib/barcodeSvg';
 
 export type CustomersTab = 'directorio' | 'cobranza' | 'portal' | 'monedero';
 
@@ -1513,24 +1514,20 @@ export function CustomersModule({
       <ResponsiveModal
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        title="Plantilla para Importar Clientes"
+        title="Importar Clientes desde CSV"
         maxWidth="max-w-md"
         footer={
           <button
             type="button"
-            onClick={() => {
-              addCustomer({ firstName: 'Cliente', lastName: 'Importado CSV', phone: '+52 55 1234 5678', email: 'cliente@demo.mx' });
-              onNotify('Cliente importado correctamente.');
-              setImportOpen(false);
-            }}
-            className="px-4 py-2 rounded-xl bg-carbon-950 text-white text-xs font-bold hover:bg-emerald-600 cursor-pointer"
+            onClick={() => setImportOpen(false)}
+            className="px-4 py-2 rounded-xl border border-carbon-200 text-carbon-700 text-xs font-bold hover:bg-carbon-50 cursor-pointer"
           >
-            Continuar
+            Cerrar
           </button>
         }
       >
         <div className="space-y-4 text-xs text-carbon-600">
-          <p>Descarga la siguiente plantilla, ingresa tus clientes y súbela en el paso siguiente.</p>
+          <p>Descarga la plantilla CSV, agrega tus clientes (Nombre, Apellido, Teléfono, Email, RFC) y súbela aquí para importarlos realmente.</p>
           <button
             type="button"
             onClick={() =>
@@ -1542,6 +1539,50 @@ export function CustomersModule({
           >
             <Download className="h-3.5 w-3.5" /> Descargar Plantilla de Clientes
           </button>
+          <label className="block rounded-xl border-2 border-dashed border-carbon-300 hover:border-emerald-500 p-4 text-center cursor-pointer transition-colors">
+            <Upload className="h-5 w-5 text-carbon-400 mx-auto mb-1.5" />
+            <span className="font-bold text-carbon-800 block">Seleccionar archivo .CSV</span>
+            <span className="text-[11px] text-carbon-500">Se omitirá la primera fila de encabezados</span>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  const text = String(reader.result || '');
+                  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+                  let count = 0;
+                  for (const line of lines.slice(1)) {
+                    const cols = parseCsvLine(line);
+                    const firstName = cols[0] || '';
+                    if (!firstName) continue;
+                    const lastName = cols[1] || '';
+                    const phone = cols[2] || '';
+                    const email = cols[3] || '';
+                    const rfc = (cols[4] || '').toUpperCase();
+                    addCustomer({
+                      firstName,
+                      lastName,
+                      phone,
+                      email,
+                      billing: rfc ? { rfc, razonSocial: `${firstName} ${lastName}`.trim(), taxRegime: '616', postalCode: '' } : undefined,
+                    });
+                    count++;
+                  }
+                  onNotify(
+                    count > 0
+                      ? `Se importaron ${count} cliente(s) correctamente desde ${file.name}.`
+                      : 'No se encontraron filas válidas en el archivo CSV.'
+                  );
+                  setImportOpen(false);
+                };
+                reader.readAsText(file);
+              }}
+            />
+          </label>
         </div>
       </ResponsiveModal>
 

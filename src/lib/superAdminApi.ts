@@ -334,6 +334,26 @@ export async function replyTenantTicket(params: {
   body: string;
 }) {
   if (!supabase) throw new Error('Supabase no configurado.');
+  // Intentar RPC segura que actualiza last_message_at y reabre tickets esperando_cliente
+  const rpcRes = await supabase.rpc('rpc_tenant_reply_ticket', {
+    p_ticket_id: params.ticketId,
+    p_message: params.body.trim(),
+    p_sender_name: params.authorName,
+  });
+  if (!rpcRes.error && rpcRes.data) {
+    return {
+      id: (rpcRes.data as { messageId?: string }).messageId || `msg-${Date.now()}`,
+      ticket_id: params.ticketId,
+      tenant_id: params.tenantId,
+      author_user_id: params.userId,
+      author_name: params.authorName,
+      author_role: 'tenant_user',
+      body: params.body.trim(),
+      visible_to_client: true,
+      created_at: new Date().toISOString(),
+    } as SupportTicketMessage;
+  }
+  // Fallback si la migración RPC aún no se aplicó
   const { data, error } = await supabase
     .from('support_ticket_messages')
     .insert({

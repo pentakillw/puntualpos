@@ -37,6 +37,7 @@ import {
 } from '../../data/businessStore';
 import { formatMXN, useInventory, type BranchName } from '../../data/inventoryStore';
 import { usePreferences, type EmailNotificationRule } from '../../data/preferencesStore';
+import { useAuth } from '../../data/authStore';
 import type { PrefSectionProps } from './PrefsGeneralAndTeam';
 
 /* ================================================================== */
@@ -1665,17 +1666,28 @@ export function WhatsAppPrefsView({ onNotify }: PrefSectionProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <input
+            type="tel"
+            value={whatsappConfig.phoneNumber || ''}
+            onChange={(e) => updateWhatsAppConfig({ phoneNumber: e.target.value })}
+            placeholder="+52 55 0000 0000"
+            className="w-48 rounded-xl border border-carbon-200 px-3 py-2 text-xs font-mono"
+          />
           <button
             type="button"
             onClick={() => {
+              const nextConnected = !whatsappConfig.connected;
+              if (nextConnected && !(whatsappConfig.phoneNumber || '').trim()) {
+                onNotify('Ingresa el número de WhatsApp de tu negocio antes de conectar.');
+                return;
+              }
               updateWhatsAppConfig({
-                connected: !whatsappConfig.connected,
-                phoneNumber: whatsappConfig.connected ? '' : '+52 55 5660 9283',
+                connected: nextConnected,
               });
               onNotify(
-                whatsappConfig.connected
-                  ? 'WhatsApp Business desconectado.'
-                  : 'WhatsApp Business conectado correctamente.'
+                nextConnected
+                  ? `WhatsApp Business conectado (${whatsappConfig.phoneNumber}).`
+                  : 'WhatsApp Business desconectado.'
               );
             }}
             className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
@@ -1841,6 +1853,7 @@ export function NotificationsPrefsView({ onNotify }: PrefSectionProps) {
               <div className="space-y-2">
                 {users.map((u) => {
                   const fullName = `${u.firstName} ${u.lastName}`.trim();
+                  const recipientValue = u.email?.trim() || fullName;
                   return (
                     <label
                       key={u.id}
@@ -1849,8 +1862,8 @@ export function NotificationsPrefsView({ onNotify }: PrefSectionProps) {
                       <span className="flex items-center gap-2.5">
                         <input
                           type="checkbox"
-                          checked={selectedRecipients.includes(fullName)}
-                          onChange={() => toggleRecipient(fullName)}
+                          checked={selectedRecipients.includes(recipientValue)}
+                          onChange={() => toggleRecipient(recipientValue)}
                           className="accent-emerald-600 rounded"
                         />
                         <span className="font-semibold text-carbon-900">{fullName}</span>
@@ -1916,6 +1929,37 @@ export function NotificationsPrefsView({ onNotify }: PrefSectionProps) {
 /* ================================================================== */
 
 export function SubscriptionPrefsView() {
+  const { organization, subscription } = useAuth();
+  const planKey = subscription?.plan || organization?.plan || 'trial';
+  const statusKey = subscription?.status || (planKey === 'trial' ? 'trialing' : 'active');
+  const endDateRaw = subscription?.current_period_end || organization?.trial_ends_at;
+  const daysLeft = endDateRaw
+    ? Math.max(0, Math.ceil((new Date(endDateRaw).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
+    : 14;
+  const planNames: Record<string, string> = {
+    trial: 'Prueba gratuita',
+    emprendedor: 'Plan Emprendedor',
+    crecimiento: 'Plan Crecimiento',
+    empresarial: 'Plan Empresarial',
+    personalizado: 'Plan Personalizado',
+  };
+  const statusLabel =
+    statusKey === 'trialing'
+      ? 'Prueba gratuita activa'
+      : statusKey === 'active'
+        ? 'Suscripción activa'
+        : statusKey === 'past_due'
+          ? 'Pago pendiente'
+          : 'Suscripción inactiva';
+  const headline =
+    statusKey === 'trialing'
+      ? `Te quedan ${daysLeft} día(s) de prueba`
+      : `${planNames[planKey] || planKey}${subscription?.amount_mxn ? ` · ${formatMXN(subscription.amount_mxn)}/${subscription.billing_cycle === 'anual' ? 'año' : 'mes'}` : ''}`;
+  const progressPct =
+    statusKey === 'trialing'
+      ? Math.min(100, Math.max(8, Math.round(((14 - Math.min(14, daysLeft)) / 14) * 100)))
+      : 100;
+
   return (
     <div className="space-y-5">
       <div>
@@ -1929,23 +1973,30 @@ export function SubscriptionPrefsView() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-400/20 text-emerald-300 text-[11px] font-bold">
-              <CheckCircle2 className="h-3.5 w-3.5" /> Prueba gratuita activa
+              <CheckCircle2 className="h-3.5 w-3.5" /> {statusLabel}
             </span>
-            <h3 className="font-display text-2xl font-extrabold mt-2">Te quedan 14 días de prueba</h3>
+            <h3 className="font-display text-2xl font-extrabold mt-2">{headline}</h3>
             <p className="text-xs text-carbon-300 mt-1">
-              Tienes acceso completo a todas las funciones de PuntualPOS durante tu periodo de evaluación.
+              {statusKey === 'trialing'
+                ? 'Tienes acceso completo a todas las funciones de PuntualPOS durante tu periodo de evaluación.'
+                : endDateRaw
+                  ? `Próxima fecha de corte: ${new Date(endDateRaw).toLocaleDateString('es-MX')}.`
+                  : 'Tu cuenta se encuentra activa y sincronizada con Supabase.'}
             </p>
           </div>
           <Link
             to="/precios"
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-carbon-950 text-xs font-extrabold shrink-0 transition"
           >
-            <Rocket className="h-4 w-4" /> Elegir mi Plan
+            <Rocket className="h-4 w-4" /> {statusKey === 'trialing' ? 'Elegir mi Plan' : 'Cambiar Plan'}
           </Link>
         </div>
 
         <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
-          <div className="h-full w-1/3 rounded-full bg-gradient-to-r from-emerald-400 to-teal-300" />
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-teal-300"
+            style={{ width: `${progressPct}%` }}
+          />
         </div>
       </div>
 

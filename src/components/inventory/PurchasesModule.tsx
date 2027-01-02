@@ -94,46 +94,83 @@ interface ParsedXmlConcept {
 interface ParsedXmlInvoice {
   fileName: string;
   supplierName: string;
+  supplierRfc?: string;
+  receptorRfc?: string;
+  tipoComprobante?: string;
   folioFiscal: string;
   date: string;
   concepts: ParsedXmlConcept[];
+  parseError?: string;
 }
 
 function parseCfdiXml(xmlText: string, fileName: string): ParsedXmlInvoice {
   try {
     const parser = new DOMParser();
     const doc = parser.parseFromString(xmlText, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length > 0) {
+      return {
+        fileName,
+        supplierName: '',
+        folioFiscal: '',
+        date: new Date().toISOString().slice(0, 10),
+        concepts: [],
+        parseError: 'El archivo XML está mal formado o no es un CFDI válido.',
+      };
+    }
     const comp = doc.getElementsByTagNameNS('*', 'Comprobante')[0];
     const emisor = doc.getElementsByTagNameNS('*', 'Emisor')[0];
+    const receptor = doc.getElementsByTagNameNS('*', 'Receptor')[0];
     const timbre = doc.getElementsByTagNameNS('*', 'TimbreFiscalDigital')[0];
     const conceptosNodes = Array.from(doc.getElementsByTagNameNS('*', 'Concepto'));
 
-    const concepts: ParsedXmlConcept[] = conceptosNodes.map((n, i) => ({
-      id: `xml-${i}`,
-      code: n.getAttribute('NoIdentificacion') || n.getAttribute('ClaveProdServ') || `#${i + 1}`,
-      description: n.getAttribute('Descripcion') || `Concepto ${i + 1}`,
-      quantity: Math.max(1, Number(n.getAttribute('Cantidad')) || 1),
-      unitPrice: Number(n.getAttribute('ValorUnitario')) || 0,
-      ivaRate: '16',
-    }));
+    const concepts: ParsedXmlConcept[] = conceptosNodes.map((n, i) => {
+      const qty = Math.max(0.001, Number(n.getAttribute('Cantidad')) || 1);
+      const rawUnit = Number(n.getAttribute('ValorUnitario')) || 0;
+      const discount = Number(n.getAttribute('Descuento')) || 0;
+      const netUnit = discount > 0 ? Math.max(0, round2((rawUnit * qty - discount) / qty)) : rawUnit;
+
+      // Leer tasa real de IVA desde <cfdi:Traslado Impuesto="002">
+      let ivaRate: '0' | '8' | '16' | 'exempt' = '0';
+      const traslados = Array.from(n.getElementsByTagNameNS('*', 'Traslado'));
+      const ivaNode = traslados.find((t) => t.getAttribute('Impuesto') === '002');
+      if (ivaNode) {
+        const tipoFactor = (ivaNode.getAttribute('TipoFactor') || '').toLowerCase();
+        const tasa = Number(ivaNode.getAttribute('TasaOCuota') || '0');
+        if (tipoFactor === 'exento') ivaRate = 'exempt';
+        else if (Math.abs(tasa - 0.16) < 0.005) ivaRate = '16';
+        else if (Math.abs(tasa - 0.08) < 0.005) ivaRate = '8';
+        else ivaRate = '0';
+      }
+
+      return {
+        id: `xml-${i}`,
+        code: n.getAttribute('NoIdentificacion') || n.getAttribute('ClaveProdServ') || `#${i + 1}`,
+        description: n.getAttribute('Descripcion') || `Concepto ${i + 1}`,
+        quantity: qty,
+        unitPrice: netUnit,
+        ivaRate,
+      };
+    });
 
     return {
       fileName,
       supplierName: emisor?.getAttribute('Nombre') || 'Proveedor XML',
-      folioFiscal: timbre?.getAttribute('UUID') || `CFDI-${Date.now().toString().slice(-8)}`,
+      supplierRfc: emisor?.getAttribute('Rfc') || undefined,
+      receptorRfc: receptor?.getAttribute('Rfc') || undefined,
+      tipoComprobante: comp?.getAttribute('TipoDeComprobante') || 'I',
+      folioFiscal: timbre?.getAttribute('UUID') || '',
       date: comp?.getAttribute('Fecha')?.slice(0, 10) || new Date().toISOString().slice(0, 10),
-      concepts:
-        concepts.length > 0
-          ? concepts
-          : [{ id: 'xml-0', code: '#1', description: 'Mercancía Factura XML', quantity: 1, unitPrice: 130.52, ivaRate: '16' }],
+      concepts,
+      parseError: concepts.length === 0 ? 'No se encontraron nodos <cfdi:Concepto> en el archivo XML.' : undefined,
     };
   } catch {
     return {
       fileName,
-      supplierName: 'Proveedor XML',
-      folioFiscal: `CFDI-${Date.now().toString().slice(-8)}`,
+      supplierName: '',
+      folioFiscal: '',
       date: new Date().toISOString().slice(0, 10),
-      concepts: [{ id: 'xml-0', code: '#1', description: 'Mercancía Factura XML', quantity: 1, unitPrice: 130.52, ivaRate: '16' }],
+      concepts: [],
+      parseError: 'Error inesperado al leer el archivo XML.',
     };
   }
 }
@@ -2924,7 +2961,8 @@ export function PurchasesModule({
                     <th className="text-left px-4 py-3 font-semibold">Nombre</th>
                     <th className="text-left px-4 py-3 font-semibold">Nombre representante</th>
                     <th className="text-left px-4 py-3 font-semibold">Teléfono</th>
-                    <th className="text-right px-4 py-3 font-semibold">Compras totales</th>
+                    <th className="text-right px-4 py-3 font-semibold">Compras</th>
+                    <th className="text-right px-4 py-3 font-semibold">Por Pagar</th>
                     <th className="text-left px-4 py-3 font-semibold">Última compra</th>
                     <th className="text-right px-5 py-3 font-semibold">Acciones</th>
                   </tr>
@@ -2932,6 +2970,9 @@ export function PurchasesModule({
                 <tbody className="divide-y divide-carbon-100">
                   {filteredSuppliers.map((s) => {
                     const supPurchases = purchases.filter((p) => p.supplierId === s.id || p.supplierName === s.name);
+                    const supDebt = round2(
+                      supPurchases.reduce((acc, p) => acc + Math.max(0, p.total - p.paidAmount), 0)
+                    );
                     const last = supPurchases[0];
                     return (
                       <tr key={s.id} className="hover:bg-carbon-50/70">
@@ -2940,6 +2981,13 @@ export function PurchasesModule({
                         <td className="px-4 py-3 font-mono text-carbon-600">{s.phone || '—'}</td>
                         <td className="px-4 py-3 text-right font-bold tabular-nums text-carbon-950">
                           {supPurchases.length}
+                        </td>
+                        <td className="px-4 py-3 text-right font-bold tabular-nums">
+                          {supDebt > 0 ? (
+                            <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700">{formatMXN(supDebt)}</span>
+                          ) : (
+                            <span className="text-emerald-700">Al corriente</span>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-carbon-500">{last ? formatShortDate(last.date) : 'Nunca'}</td>
                         <td className="px-5 py-3 text-right">
