@@ -409,7 +409,7 @@ function QuotesSection({
 }) {
   const { products, applySaleStockMovement } = useInventory();
   const { customers, quotes, addQuote, updateQuote, addQuoteComment, convertQuoteToSale, deleteQuote } = useBusiness();
-  const { general, quotesConfig, customerPrefs, allSellers, consumeNextSaleFolio } = usePreferences();
+  const { general, quotesConfig, customerPrefs, allSellers, consumeNextSaleFolio, resolvedActiveRegisterName } = usePreferences();
   const sellerNames = allSellers.length > 0 ? allSellers.map((s) => s.name) : posSellers;
 
   const computeDefaultValidUntil = () => {
@@ -823,7 +823,7 @@ function QuotesSection({
               <button
                 type="button"
                 onClick={() => {
-                  const sale = convertQuoteToSale(selected.id, consumeNextSaleFolio(selected.branch));
+                  const sale = convertQuoteToSale(selected.id, consumeNextSaleFolio(selected.branch), resolvedActiveRegisterName);
                   if (sale) {
                     applySaleStockMovement(
                       sale.items.map((it) => ({ productId: it.productId, quantity: it.quantity })),

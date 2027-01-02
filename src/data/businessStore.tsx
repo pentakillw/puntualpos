@@ -852,7 +852,7 @@ interface BusinessContextValue extends BusinessState {
   updateSale: (id: string, patch: Partial<SaleRecord>, historyAction?: string) => void;
   addSaleComment: (id: string, comment: string) => void;
   deleteSale: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  returnSale: (id: string, reason?: string) => Promise<{ ok: boolean; error?: string }>;
+  returnSale: (id: string, reason?: string, registerName?: string) => Promise<{ ok: boolean; error?: string }>;
   hasMoreSales: boolean;
   loadingMoreSales: boolean;
   loadMoreSales: () => Promise<void>;
@@ -863,7 +863,7 @@ interface BusinessContextValue extends BusinessState {
   addQuote: (payload: Omit<QuoteRecord, 'id' | 'number' | 'history'>) => QuoteRecord;
   updateQuote: (id: string, patch: Partial<QuoteRecord>) => void;
   addQuoteComment: (id: string, comment: string) => void;
-  convertQuoteToSale: (id: string, folioOverride?: string) => SaleRecord | null;
+  convertQuoteToSale: (id: string, folioOverride?: string, registerName?: string) => SaleRecord | null;
   deleteQuote: (id: string) => void;
   // Promociones
   addPromotion: (p: Omit<Promotion, 'id' | 'createdAt' | 'createdBy'>) => Promotion;
@@ -1831,7 +1831,7 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
     return { ok: true };
   };
 
-  const returnSale: BusinessContextValue['returnSale'] = async (id, reason) => {
+  const returnSale: BusinessContextValue['returnSale'] = async (id, reason, registerName) => {
     const target = state.sales.find((s) => s.id === id);
     if (!target) return { ok: false, error: 'Venta no encontrada.' };
 
@@ -1858,7 +1858,7 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
                 type: 'salida',
                 category: 'devolucion',
                 amount: -Math.abs(target.paidAmount),
-                register: target.payments?.[0]?.register || 'Caja Principal',
+                register: registerName || target.payments?.[0]?.register || 'Caja Principal',
                 branch: target.branch,
                 user: actorName,
               },
@@ -2000,7 +2000,7 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  const convertQuoteToSale = (id: string, folioOverride?: string): SaleRecord | null => {
+  const convertQuoteToSale = (id: string, folioOverride?: string, registerName?: string): SaleRecord | null => {
     const target = state.quotes.find((q) => q.id === id);
     if (!target || target.status === 'vendida') return null;
     const sale = completePosSaleAtomic({
@@ -2026,10 +2026,10 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
           date: new Date().toISOString(),
           amount: target.total,
           method: 'Efectivo',
-          register: 'Caja Principal',
+          register: registerName || 'Caja Principal',
         },
       ],
-    });
+    }, { registerName });
     setState((prev) => {
       const nextQuotes = prev.quotes.map((q) =>
         q.id === id

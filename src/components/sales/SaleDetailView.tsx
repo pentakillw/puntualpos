@@ -74,7 +74,7 @@ export function SaleDetailView({
     registerSalePayment,
     logSecurityEvent,
   } = useBusiness();
-  const { general, tickets, registers, allSellers, priceListsPrefs, productPrefs, hasPermission, cashSecurity, activeUser, consumeNextSaleFolio } =
+  const { general, tickets, registers, allSellers, priceListsPrefs, productPrefs, hasPermission, cashSecurity, activeUser, consumeNextSaleFolio, resolvedActiveRegisterName } =
     usePreferences();
   const canEditSale = hasPermission('ventas.pasadas.editar');
   const canCollectOrDeliver = hasPermission('ventas.pasadas.cobros_entregas');
@@ -1321,7 +1321,7 @@ export function SaleDetailView({
         tone="warning"
         onClose={() => setConfirmReturnOpen(false)}
         onConfirm={async () => {
-          const res = await returnSale(sale.id, 'Devolución de cliente');
+          const res = await returnSale(sale.id, 'Devolución de cliente', resolvedActiveRegisterName);
           setConfirmReturnOpen(false);
           if (!res.ok) {
             onNotify(res.error || 'No se pudo registrar la devolución.');
@@ -1390,7 +1390,7 @@ export function SaleDetailView({
           const action = pinAction;
           setPinAction(null);
           if (action === 'return') {
-            const res = await returnSale(sale.id, reason || 'Devolución autorizada por supervisor');
+            const res = await returnSale(sale.id, reason || 'Devolución autorizada por supervisor', resolvedActiveRegisterName);
             if (!res.ok) {
               onNotify(res.error || 'No se pudo registrar la devolución.');
               return;

@@ -84,17 +84,12 @@ export function PosCheckoutModal({
     clip,
     customerPrefs,
     activeBranchName,
-    registers,
     resolvedActiveRegisterName,
     consumeNextSaleFolio,
     hasPermission,
   } = usePreferences();
   const { paymentMethods, walletConfig, customers, sales, updateCustomer } = useBusiness();
-  const activeRegister =
-    resolvedActiveRegisterName ||
-    registers.find((r) => r.branchName === activeBranchName && r.isDefault)?.name ||
-    registers.find((r) => r.branchName === activeBranchName)?.name ||
-    'Caja Principal';
+  const activeRegister = resolvedActiveRegisterName;
   const canSellOnCredit = hasPermission('ventas.pos.credito');
   const isMethodEnabled = (nameKeyword: string) => {
     const match = paymentMethods.find((pm) => pm.name.toLowerCase().includes(nameKeyword.toLowerCase()));

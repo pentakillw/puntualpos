@@ -260,28 +260,97 @@ export async function syncStandaloneSellerDelete(orgId: string, id: string): Pro
   return { ok: true };
 }
 
-export async function syncCashRegisterUpsert(orgId: string, reg: CashRegisterConfig) {
-  if (!supabase) return;
-  const brId = await resolveBranchId(orgId, reg.branchName);
-  if (!brId) return;
-  const { error } = await supabase.from('cash_registers').upsert({
-    id: reg.id,
-    organization_id: orgId,
-    branch_id: brId,
-    name: reg.name,
-    is_default: reg.isDefault,
-  });
-  if (error) console.error('[PuntualPOS] Error guardando caja en Supabase:', error);
+export async function syncCashRegisterUpsert(
+  orgId: string,
+  reg: CashRegisterConfig,
+  skipOutboxOnFail = false
+): Promise<{ ok: boolean; retryable?: boolean; error?: string }> {
+  if (!supabase) return { ok: true };
+  try {
+    const brId = await resolveBranchId(orgId, reg.branchName);
+    if (!brId) {
+      if (!skipOutboxOnFail) {
+        await enqueueMutation({
+          orgId,
+          operation: 'upsert_cash_register',
+          label: `Caja: ${reg.name}`,
+          entityId: reg.id,
+          payload: { reg },
+        });
+      }
+      return { ok: false, retryable: true, error: 'Sucursal no sincronizada todavía' };
+    }
+    const { error } = await supabase.from('cash_registers').upsert({
+      id: reg.id,
+      organization_id: orgId,
+      branch_id: brId,
+      name: reg.name,
+      is_default: reg.isDefault,
+    });
+    if (error) {
+      console.error('[PuntualPOS] Error guardando caja en Supabase:', error);
+      if (!skipOutboxOnFail) {
+        await enqueueMutation({
+          orgId,
+          operation: 'upsert_cash_register',
+          label: `Caja: ${reg.name}`,
+          entityId: reg.id,
+          payload: { reg },
+        });
+      }
+      return { ok: false, retryable: isRetryableSupabaseError(error), error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Error de red guardando caja';
+    if (!skipOutboxOnFail) {
+      await enqueueMutation({
+        orgId,
+        operation: 'upsert_cash_register',
+        label: `Caja: ${reg.name}`,
+        entityId: reg.id,
+        payload: { reg },
+      });
+    }
+    return { ok: false, retryable: true, error: msg };
+  }
 }
 
-export async function syncCashRegisterDelete(orgId: string, id: string): Promise<SyncResult> {
+export async function syncCashRegisterDelete(
+  orgId: string,
+  id: string,
+  skipOutboxOnFail = false
+): Promise<{ ok: boolean; retryable?: boolean; error?: string }> {
   if (!supabase || !isUuid(id)) return { ok: true };
-  const { error } = await supabase.from('cash_registers').delete().eq('id', id).eq('organization_id', orgId);
-  if (error) {
-    console.error('[PuntualPOS] Error eliminando caja en Supabase:', error);
-    return { ok: false, error: error.message };
+  try {
+    const { error } = await supabase.from('cash_registers').delete().eq('id', id).eq('organization_id', orgId);
+    if (error) {
+      console.error('[PuntualPOS] Error eliminando caja en Supabase:', error);
+      if (!skipOutboxOnFail) {
+        await enqueueMutation({
+          orgId,
+          operation: 'delete_cash_register',
+          label: 'Eliminar caja',
+          entityId: id,
+          payload: { id },
+        });
+      }
+      return { ok: false, retryable: isRetryableSupabaseError(error), error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Error de red eliminando caja';
+    if (!skipOutboxOnFail) {
+      await enqueueMutation({
+        orgId,
+        operation: 'delete_cash_register',
+        label: 'Eliminar caja',
+        entityId: id,
+        payload: { id },
+      });
+    }
+    return { ok: false, retryable: true, error: msg };
   }
-  return { ok: true };
 }
 
 export async function syncSaleNumberingUpsert(orgId: string, num: SaleNumberingSeries) {
@@ -722,11 +791,11 @@ export async function syncProductUpsert(
         id: isUuid(p.id) ? p.id : null,
         type: p.type,
         name: p.name,
-        sku: p.sku,
-        barcode: p.barcode,
-        category: p.category,
-        brand: p.brand,
-        unit: p.unit,
+        sku: p.sku ?? '',
+        barcode: p.barcode ?? '',
+        category: p.category ?? 'General',
+        brand: p.brand ?? 'Sin marca',
+        unit: p.unit ?? 'Unidad',
         unitSatKey: p.unitSatKey ?? null,
         location: p.location ?? null,
         description: p.description ?? null,
@@ -2857,6 +2926,16 @@ export function ensureSyncExecutorsRegistered() {
       item.payload as { saleId: string; delivered: boolean; userName: string },
       item.id
     );
+  });
+
+  registerOutboxExecutor('upsert_cash_register', async (item) => {
+    const p = item.payload as { reg: CashRegisterConfig };
+    return syncCashRegisterUpsert(item.orgId, p.reg, true);
+  });
+
+  registerOutboxExecutor('delete_cash_register', async (item) => {
+    const p = item.payload as { id: string };
+    return syncCashRegisterDelete(item.orgId, p.id, true);
   });
 
   registerOutboxExecutor('adjust_stock', async (item) => {

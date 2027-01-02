@@ -1817,8 +1817,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     if (organizationId) void syncStandaloneSellerDelete(organizationId, id);
   };
 
-  /* ---------------- Dispositivos & Clip (Local por estación PC/Caja) ---------------- */
-  const hardwareStorageKey = `puntual_local_hardware_v1_${organizationId || 'demo'}`;
+  /* ---------------- Dispositivos & Clip (Local por estación PC y Caja activa) ---------------- */
+  const hardwareStorageKey = `puntual_local_hardware_v1_${organizationId || 'demo'}_${state.activeBranchName}_${resolvedActiveRegisterName}`;
 
   useEffect(() => {
     try {

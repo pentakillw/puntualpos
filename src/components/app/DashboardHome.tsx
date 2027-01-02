@@ -224,7 +224,7 @@ export function DashboardHome({ tasks, onToggleTask, onDismissTask, onQuickActio
   const { isAuthenticated } = useAuth();
   const { products, purchases } = useInventory();
   const { sales, moneyMovements, invoices, getActiveShift } = useBusiness();
-  const { activeUser, activeBranchName, registers, resolvedActiveRegisterName, cashSecurity, hasPermission } = usePreferences();
+  const { activeUser, activeBranchName, resolvedActiveRegisterName, cashSecurity, hasPermission } = usePreferences();
   const [range, setRange] = useState<Range>('hoy');
   const [resolved, setResolved] = useState<string[]>([]);
 
@@ -244,11 +244,7 @@ export function DashboardHome({ tasks, onToggleTask, onDismissTask, onQuickActio
     return () => window.removeEventListener('keydown', onKey);
   }, [onQuickAction]);
 
-  const activeRegisterName =
-    resolvedActiveRegisterName ||
-    registers.find((r) => r.branchName === activeBranchName && r.isDefault)?.name ||
-    registers.find((r) => r.branchName === activeBranchName)?.name ||
-    'Caja Principal';
+  const activeRegisterName = resolvedActiveRegisterName;
   const activeShift = getActiveShift(activeBranchName as BranchName, activeRegisterName);
   const hideExpectedCash = cashSecurity.blindCashCut && activeUser?.role === 'limitado';
   const canSeeProfit = hasPermission('reportes.finanzas') || hasPermission('productos.ver_costo');

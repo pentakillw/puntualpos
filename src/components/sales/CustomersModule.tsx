@@ -42,6 +42,7 @@ import {
 import { ConfirmModal, FilterDrawer, ResponsiveModal } from '../inventory/ui';
 import { CustomerFormModal } from './CustomerFormModal';
 import { parseCsvLine } from '../../lib/barcodeSvg';
+import { usePreferences } from '../../data/preferencesStore';
 
 export type CustomersTab = 'directorio' | 'cobranza' | 'portal' | 'monedero';
 
@@ -116,6 +117,7 @@ export function CustomersModule({
     updateWalletConfig,
     paymentMethods,
   } = useBusiness();
+  const { activeBranchName, resolvedActiveRegisterName } = usePreferences();
 
   const [tab, setTab] = useState<CustomersTab>(initialTab);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -723,10 +725,10 @@ export function CustomersModule({
                   onClick={() => {
                     const amt = Number(collectAmount) || 0;
                     if (collectSale) {
-                      registerSalePayment(collectSale.id, amt, collectMethod);
+                      registerSalePayment(collectSale.id, amt, collectMethod, resolvedActiveRegisterName);
                       onNotify(`Cobro de ${formatMXN(amt)} aplicado a Venta #${collectSale.number}.`);
                     } else {
-                      registerCustomerBulkPayment(selectedCustomer.id, amt, collectMethod);
+                      registerCustomerBulkPayment(selectedCustomer.id, amt, collectMethod, resolvedActiveRegisterName);
                       onNotify(`Cobro de ${formatMXN(amt)} aplicado a la cuenta de ${fullName}.`);
                     }
                     setCollectStep(null);
@@ -842,7 +844,9 @@ export function CustomersModule({
               </div>
               <div className="p-3 rounded-xl bg-carbon-50 border border-carbon-200/70 text-xs flex items-center justify-between">
                 <span className="text-carbon-500">Caja destino</span>
-                <span className="font-bold text-carbon-900">Caja Principal (Sucursal Centro)</span>
+                <span className="font-bold text-carbon-900">
+                  {resolvedActiveRegisterName} ({activeBranchName})
+                </span>
               </div>
               <div className="text-center pt-1">
                 <p className="text-[11px] text-carbon-500">Adeudado</p>

@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../data/authStore';
+import { useBusiness } from '../../data/businessStore';
 import { uploadPublicAsset } from '../../lib/supabaseStorage';
 import {
   ALL_PERMISSION_IDS,
@@ -1801,8 +1802,9 @@ export function BranchesPrefsView({ onNotify, initialEditBranchId }: PrefSection
 /* 5. CAJAS REGISTRADORAS                                             */
 /* ================================================================== */
 
-export function RegistersPrefsView({ onNotify }: PrefSectionProps) {
+export function RegistersPrefsView({ onNotify, onNavigateTab }: PrefSectionProps) {
   const { branches, registers, addCashRegister, updateCashRegister, deleteCashRegister } = usePreferences();
+  const { moneyMovements, getActiveShift } = useBusiness();
   const [selectedBranch, setSelectedBranch] = useState(branches[0]?.name ?? 'Sucursal Principal');
 
   useEffect(() => {
@@ -1899,14 +1901,38 @@ export function RegistersPrefsView({ onNotify }: PrefSectionProps) {
       <div className="rounded-2xl bg-white border border-carbon-200/80 shadow-xs overflow-hidden">
         <div className="px-5 py-3 border-b border-carbon-100 text-xs font-bold text-carbon-600">Caja</div>
         <div className="divide-y divide-carbon-100">
-          {branchRegisters.map((r) => (
-            <div key={r.id} className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-carbon-50/50">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold text-carbon-900">{r.name}</span>
-                {r.isDefault && <span className="text-xs text-carbon-400">(Por defecto)</span>}
-              </div>
-              {!r.isDefault && (
+          {branchRegisters.map((r) => {
+            const hasOpenShift = Boolean(getActiveShift(r.branchName, r.name));
+            const uncutMovCount = moneyMovements.filter(
+              (m) => !m.cutId && m.branch === r.branchName && m.register === r.name
+            ).length;
+            return (
+              <div key={r.id} className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-carbon-50/50">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold text-carbon-900">{r.name}</span>
+                  {r.isDefault && <span className="text-xs text-carbon-400">(Por defecto)</span>}
+                  {hasOpenShift && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+                      Turno abierto
+                    </span>
+                  )}
+                  {!hasOpenShift && uncutMovCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-bold">
+                      {uncutMovCount} mov. sin cortar
+                    </span>
+                  )}
+                </div>
                 <div className="flex items-center gap-3">
+                  {onNavigateTab && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('impresoras')}
+                      className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer"
+                      title="Configurar impresora, cajón y terminal vinculados a esta caja"
+                    >
+                      Hardware
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openEdit(r.id, r.name)}
@@ -1914,21 +1940,38 @@ export function RegistersPrefsView({ onNotify }: PrefSectionProps) {
                   >
                     Editar
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      deleteCashRegister(r.id);
-                      onNotify(`Caja "${r.name}" eliminada.`);
-                    }}
-                    className="p-1 rounded-lg text-carbon-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                    title="Eliminar caja"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                  {!r.isDefault && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (hasOpenShift) {
+                          onNotify(
+                            `No se puede eliminar "${r.name}" porque tiene un turno abierto. Realiza el corte de caja primero.`
+                          );
+                          return;
+                        }
+                        if (uncutMovCount > 0) {
+                          onNotify(
+                            `No se puede eliminar "${r.name}" porque tiene ${uncutMovCount} movimiento(s) sin cortar. Cierra el corte primero.`
+                          );
+                          return;
+                        }
+                        if (!window.confirm(`¿Eliminar permanentemente la caja "${r.name}" de ${r.branchName}?`)) {
+                          return;
+                        }
+                        deleteCashRegister(r.id);
+                        onNotify(`Caja "${r.name}" eliminada.`);
+                      }}
+                      className="p-1 rounded-lg text-carbon-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      title="Eliminar caja"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
-              )}
-            </div>
-          ))}
+              </div>
+            );
+          })}
         </div>
         <button
           type="button"
