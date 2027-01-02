@@ -35,16 +35,16 @@ export default function DashboardAppPage() {
   const loadedTasksKeyRef = useRef<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  const remoteSetupTasks = (
-    (organization as Record<string, any> | null)?.general_config as Record<string, any> | undefined
-  )?.setupTasks as Record<string, boolean> | undefined;
+  const remoteSetupTasks = (organization as Record<string, any> | null)?.setup_tasks as
+    | Record<string, boolean>
+    | undefined;
 
   useEffect(() => {
     loadedTasksKeyRef.current = null;
     try {
       const saved = localStorage.getItem(tasksKey);
       const localMap = saved ? (JSON.parse(saved) as Record<string, boolean>) : {};
-      // Priorizar checklist sincronizado en Supabase (BD) y mezclar con caché local
+      // Priorizar checklist sincronizado en Supabase (organizations.setup_tasks) y mezclar con caché local
       const mergedMap: Record<string, boolean> = { ...localMap, ...(remoteSetupTasks || {}) };
       if (Object.keys(mergedMap).length > 0) {
         setTasks(initialTasks.map((t) => ({ ...t, done: Boolean(mergedMap[t.id]) })));
@@ -67,12 +67,12 @@ export default function DashboardAppPage() {
       const serialized = JSON.stringify(map);
       const prevLocal = localStorage.getItem(tasksKey);
       localStorage.setItem(tasksKey, serialized);
-      // Persistir en Supabase (organizations.general_config.setupTasks) solo cuando cambió
-      if (organizationId && prevLocal !== serialized) {
+      // Persistir en Supabase (organizations.setup_tasks) solo cuando hubo cambio real del usuario
+      if (organizationId && prevLocal !== null && prevLocal !== serialized) {
         void queueOrgConfigPatch(
           organizationId,
-          'general_config',
-          { setupTasks: map },
+          'setup_tasks',
+          map,
           'Checklist de configuración inicial'
         );
       }
