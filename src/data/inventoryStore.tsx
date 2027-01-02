@@ -1830,13 +1830,34 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
     if (cleanCat) pendingCategoriesRef.current.add(cleanCat);
     if (cleanBrand) pendingBrandsRef.current.add(cleanBrand);
 
-    setState((prev) => ({
-      ...prev,
-      products: prev.products.map((p) => (p.id === id ? target : p)),
-      movements: editMoves.length > 0 ? [...editMoves, ...prev.movements] : prev.movements,
-      customCategories: Array.from(new Set([...(prev.customCategories ?? []), cleanCat])),
-      customBrands: Array.from(new Set([...(prev.customBrands ?? []), cleanBrand])),
-    }));
+    const costChanged = patch.cost !== undefined && round2(patch.cost) !== round2(existing.cost);
+    const recalculatedKits: InventoryProduct[] = [];
+
+    setState((prev) => {
+      const updatedList = prev.products.map((p) => (p.id === id ? target : p));
+      const finalProducts = costChanged
+        ? updatedList.map((p) => {
+            if (p.type !== 'kit' || !p.kitItems || !p.kitItems.some((k) => k.productId === id)) return p;
+            const newKitCost = round2(
+              p.kitItems.reduce((sum, ki) => {
+                const comp = updatedList.find((x) => x.id === ki.productId);
+                return sum + (comp?.cost ?? 0) * ki.quantity;
+              }, 0)
+            );
+            if (newKitCost === round2(p.cost)) return p;
+            const updatedKit = { ...p, cost: newKitCost };
+            recalculatedKits.push(updatedKit);
+            return updatedKit;
+          })
+        : updatedList;
+      return {
+        ...prev,
+        products: finalProducts,
+        movements: editMoves.length > 0 ? [...editMoves, ...prev.movements] : prev.movements,
+        customCategories: Array.from(new Set([...(prev.customCategories ?? []), cleanCat])),
+        customBrands: Array.from(new Set([...(prev.customBrands ?? []), cleanBrand])),
+      };
+    });
 
     if (organizationId) {
       if (patch.category !== undefined) {
@@ -1854,6 +1875,9 @@ export function InventoryProvider({ children }: { children: ReactNode }) {
         pendingBrandsRef.current.delete(cleanBrand);
       }
       void queueProductUpsert(organizationId, target, false, stockQtyChanged);
+      for (const kit of recalculatedKits) {
+        void queueProductUpsert(organizationId, kit, false, false);
+      }
     } else {
       pendingCategoriesRef.current.delete(cleanCat);
       pendingBrandsRef.current.delete(cleanBrand);

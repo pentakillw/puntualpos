@@ -24,6 +24,7 @@ import {
   FileText,
   Globe,
   HelpCircle,
+  Home,
   LineChart,
   LogOut,
   Menu,
@@ -32,6 +33,7 @@ import {
   PiggyBank,
   Plus,
   Radar,
+  Receipt,
   Search,
   Send,
   Settings,
@@ -1085,10 +1087,89 @@ export function AppShell({
           </div>
         </header>
 
-        <main className={`flex-1 ${contained ? 'p-6 overflow-hidden' : 'p-4 sm:p-6 lg:p-8'} max-w-[1320px] w-full mx-auto`}>
+        <main className={`flex-1 ${contained ? 'p-6 overflow-hidden' : 'p-3.5 pb-24 sm:p-6 sm:pb-24 lg:p-8 lg:pb-8'} max-w-[1320px] w-full mx-auto`}>
           {children}
         </main>
       </div>
+
+      {/* Barra de navegación inferior móvil (estilo app nativa) */}
+      {!contained && (
+        <nav
+          aria-label="Navegación móvil"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-xl border-t border-carbon-200/80 shadow-[0_-8px_24px_-12px_rgba(11,11,12,0.18)] safe-bottom"
+        >
+          <div className="grid grid-cols-5 items-center h-16 px-1">
+            <button
+              type="button"
+              onClick={() => onSelectSection('inicio')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl cursor-pointer transition-colors ${
+                activeSection === 'inicio' ? 'text-emerald-700 font-bold' : 'text-carbon-500'
+              }`}
+            >
+              <Home className="h-5 w-5" />
+              <span className="text-[10px] leading-none">Inicio</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectSection('ventas')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl cursor-pointer transition-colors ${
+                activeSection === 'ventas' || activeSection === 'cotizaciones' ? 'text-emerald-700 font-bold' : 'text-carbon-500'
+              }`}
+            >
+              <Receipt className="h-5 w-5" />
+              <span className="text-[10px] leading-none">Ventas</span>
+            </button>
+
+            <div className="flex items-center justify-center">
+              {hasPermission('ventas.crear') ? (
+                <button
+                  type="button"
+                  onClick={onOpenNewSale}
+                  className="-mt-5 h-13 w-13 rounded-2xl bg-carbon-950 hover:bg-emerald-600 text-white shadow-lg shadow-carbon-950/30 ring-4 ring-white flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-95 transition-all"
+                  aria-label="Abrir Caja POS"
+                >
+                  <Zap className="h-5 w-5 text-emerald-400" />
+                  <span className="text-[9px] font-extrabold leading-none">Cobrar</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onSelectSection('cajas')}
+                  className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl cursor-pointer ${
+                    activeSection === 'cajas' ? 'text-emerald-700 font-bold' : 'text-carbon-500'
+                  }`}
+                >
+                  <Wallet className="h-5 w-5" />
+                  <span className="text-[10px] leading-none">Caja</span>
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onSelectSection('catalogo')}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl cursor-pointer transition-colors ${
+                activeSection === 'catalogo' || activeSection === 'stock' ? 'text-emerald-700 font-bold' : 'text-carbon-500'
+              }`}
+            >
+              <Package className="h-5 w-5" />
+              <span className="text-[10px] leading-none">Catálogo</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl cursor-pointer transition-colors ${
+                mobileMenuOpen ? 'text-emerald-700 font-bold' : 'text-carbon-500'
+              }`}
+            >
+              <Menu className="h-5 w-5" />
+              <span className="text-[10px] leading-none">Menú</span>
+            </button>
+          </div>
+        </nav>
+      )}
 
       {/* Paleta de comandos (carbón) */}
       <AnimatePresence>

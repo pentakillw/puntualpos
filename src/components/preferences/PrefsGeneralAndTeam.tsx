@@ -931,18 +931,22 @@ export function UsersPrefsView({ onNotify }: PrefSectionProps) {
 export function SellersPrefsView({ onNotify, onNavigateTab }: PrefSectionProps) {
   const {
     allSellers,
+    standaloneSellers,
     users,
     allBranchNames,
     updateUser,
     addStandaloneSeller,
+    updateStandaloneSeller,
     deleteStandaloneSeller,
   } = usePreferences();
 
   const [modalStep, setModalStep] = useState<'none' | 'choose' | 'pick_user' | 'new_seller'>('none');
+  const [editingSellerId, setEditingSellerId] = useState<string | null>(null);
   const [userSearch, setUserSearch] = useState('');
   const [sellerFirst, setSellerFirst] = useState('');
   const [sellerLast, setSellerLast] = useState('');
-  const [sellerBranch, setSellerBranch] = useState('all');
+  const [sellerBranches, setSellerBranches] = useState<string[]>([]); // vacío = Todas las Sucursales
+  const [sellerCommission, setSellerCommission] = useState('0');
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
 
   const nonSellerUsers = users.filter((u) => {
@@ -952,18 +956,52 @@ export function SellersPrefsView({ onNotify, onNavigateTab }: PrefSectionProps) 
     return `${u.firstName} ${u.lastName} ${u.email} ${u.phone}`.toLowerCase().includes(q);
   });
 
+  const openNewSellerForm = () => {
+    setEditingSellerId(null);
+    setSellerFirst('');
+    setSellerLast('');
+    setSellerBranches([]);
+    setSellerCommission('0');
+    setModalStep('new_seller');
+  };
+
+  const openEditStandalone = (id: string) => {
+    const found = standaloneSellers.find((s) => s.id === id);
+    if (!found) return;
+    setEditingSellerId(found.id);
+    setSellerFirst(found.firstName);
+    setSellerLast(found.lastName);
+    setSellerBranches(found.assignedBranches ?? []);
+    setSellerCommission(String(found.commissionPercent ?? 0));
+    setModalStep('new_seller');
+  };
+
   const handleCreateStandalone = (e: React.FormEvent) => {
     e.preventDefault();
     if (!sellerFirst.trim()) return;
-    addStandaloneSeller({
-      firstName: sellerFirst.trim(),
-      lastName: sellerLast.trim(),
-      assignedBranches: sellerBranch === 'all' ? [] : [sellerBranch],
-    });
-    onNotify(`Vendedor "${sellerFirst.trim()}" creado y disponible en Punto de Venta.`);
+    const pct = Math.max(0, Math.min(100, Number(sellerCommission) || 0));
+    if (editingSellerId) {
+      updateStandaloneSeller(editingSellerId, {
+        firstName: sellerFirst.trim(),
+        lastName: sellerLast.trim(),
+        assignedBranches: sellerBranches,
+        commissionPercent: pct,
+      });
+      onNotify(`Vendedor "${sellerFirst.trim()}" actualizado.`);
+    } else {
+      addStandaloneSeller({
+        firstName: sellerFirst.trim(),
+        lastName: sellerLast.trim(),
+        assignedBranches: sellerBranches,
+        commissionPercent: pct,
+      });
+      onNotify(`Vendedor "${sellerFirst.trim()}" creado y disponible en Punto de Venta.`);
+    }
+    setEditingSellerId(null);
     setSellerFirst('');
     setSellerLast('');
-    setSellerBranch('all');
+    setSellerBranches([]);
+    setSellerCommission('0');
     setModalStep('none');
   };
 
@@ -1000,6 +1038,7 @@ export function SellersPrefsView({ onNotify, onNavigateTab }: PrefSectionProps) 
                   <p className="text-[11px] text-carbon-400">
                     {s.source === 'user' ? 'Usuario del sistema' : 'Sin acceso a PuntualPOS'} ·{' '}
                     {s.assignedBranches.length === 0 ? 'Todas las sucursales' : s.assignedBranches.join(', ')}
+                    {(s.commissionPercent ?? 0) > 0 ? ` · Comisión ${s.commissionPercent}%` : ''}
                   </p>
                 </div>
               </div>
@@ -1013,6 +1052,18 @@ export function SellersPrefsView({ onNotify, onNavigateTab }: PrefSectionProps) 
                 </button>
                 {menuOpenId === s.id && (
                   <div className="absolute right-0 mt-1 w-44 rounded-xl bg-white border border-carbon-200 shadow-lg py-1 z-20">
+                    {s.source === 'standalone' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpenId(null);
+                          openEditStandalone(s.id);
+                        }}
+                        className="w-full text-left px-3 py-2 text-xs font-semibold text-carbon-700 hover:bg-carbon-50 cursor-pointer"
+                      >
+                        Editar vendedor
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -1077,7 +1128,7 @@ export function SellersPrefsView({ onNotify, onNavigateTab }: PrefSectionProps) 
 
               <button
                 type="button"
-                onClick={() => setModalStep('new_seller')}
+                onClick={openNewSellerForm}
                 className="rounded-2xl border border-carbon-200 hover:border-emerald-500 hover:bg-emerald-50/30 p-6 text-center transition cursor-pointer flex flex-col items-center gap-3"
               >
                 <span className="h-12 w-12 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center">
@@ -1175,7 +1226,9 @@ export function SellersPrefsView({ onNotify, onNavigateTab }: PrefSectionProps) 
             className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-carbon-200 overflow-hidden"
           >
             <div className="px-6 py-4 border-b border-carbon-100 flex items-center justify-between">
-              <h3 className="font-display text-base font-bold text-carbon-950">Nuevo Vendedor</h3>
+              <h3 className="font-display text-base font-bold text-carbon-950">
+                {editingSellerId ? 'Editar Vendedor' : 'Nuevo Vendedor'}
+              </h3>
               <button
                 type="button"
                 onClick={() => setModalStep('none')}
@@ -1218,19 +1271,46 @@ export function SellersPrefsView({ onNotify, onNavigateTab }: PrefSectionProps) 
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-carbon-700 mb-1.5">Asignar a Sucursales</label>
-                <select
-                  value={sellerBranch}
-                  onChange={(e) => setSellerBranch(e.target.value)}
-                  className="w-full rounded-xl border border-carbon-200 px-3.5 py-2.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-                >
-                  <option value="all">Todas las Sucursales</option>
-                  {allBranchNames.map((b) => (
-                    <option key={b} value={b}>
-                      {b}
-                    </option>
-                  ))}
-                </select>
+                <label className="block text-xs font-semibold text-carbon-700 mb-1.5">Comisión sobre ventas (%)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.5"
+                  value={sellerCommission}
+                  onChange={(e) => setSellerCommission(e.target.value)}
+                  placeholder="0"
+                  className="w-full rounded-xl border border-carbon-200 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-carbon-700 mb-1.5">
+                  Asignar a Sucursales <span className="font-normal text-carbon-400">(sin selección = Todas)</span>
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {allBranchNames.map((b) => {
+                    const checked = sellerBranches.includes(b);
+                    return (
+                      <button
+                        key={b}
+                        type="button"
+                        onClick={() =>
+                          setSellerBranches((prev) =>
+                            prev.includes(b) ? prev.filter((x) => x !== b) : [...prev, b]
+                          )
+                        }
+                        className={`px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white text-carbon-700 border-carbon-200 hover:border-emerald-400'
+                        }`}
+                      >
+                        {b}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
             <div className="px-6 py-4 bg-carbon-50/70 border-t border-carbon-100 flex justify-end gap-2">
@@ -1246,7 +1326,7 @@ export function SellersPrefsView({ onNotify, onNavigateTab }: PrefSectionProps) 
                 disabled={!sellerFirst.trim()}
                 className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
               >
-                Crear
+                {editingSellerId ? 'Guardar cambios' : 'Crear'}
               </button>
             </div>
           </form>

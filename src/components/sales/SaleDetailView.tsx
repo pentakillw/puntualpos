@@ -74,7 +74,7 @@ export function SaleDetailView({
     registerSalePayment,
     logSecurityEvent,
   } = useBusiness();
-  const { general, tickets, registers, allSellers, priceListsPrefs, productPrefs, hasPermission, cashSecurity, activeUser, consumeNextSaleFolio, resolvedActiveRegisterName } =
+  const { general, tickets, branches, registers, allSellers, priceListsPrefs, productPrefs, hasPermission, cashSecurity, activeUser, consumeNextSaleFolio, resolvedActiveRegisterName } =
     usePreferences();
   const canEditSale = hasPermission('ventas.pasadas.editar');
   const canCollectOrDeliver = hasPermission('ventas.pasadas.cobros_entregas');
@@ -259,6 +259,7 @@ export function SaleDetailView({
       isOrder,
       isReprint: !asPdf && cashSecurity.markReprintedTicketsAsCopy,
       branchName: sale.branch,
+      branchLocation: branches.find((b) => b.name === sale.branch),
       registerName: sale.payments[0]?.register || payRegister,
       sellerName: sale.seller,
       customerName: sale.customerName || 'Público en General',

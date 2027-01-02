@@ -264,7 +264,7 @@ export function ResponsiveModal({
             <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
 
             {footer && (
-              <div className="px-5 py-3.5 bg-carbon-50/80 border-t border-carbon-950/[0.06] flex items-center justify-end gap-2">
+              <div className="px-5 py-3.5 bg-carbon-50/80 border-t border-carbon-950/[0.06] flex items-center justify-end gap-2 safe-bottom">
                 {footer}
               </div>
             )}

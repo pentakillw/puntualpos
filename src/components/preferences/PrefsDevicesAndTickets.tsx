@@ -687,10 +687,13 @@ export function TicketsPrefsView({ onNotify }: PrefSectionProps) {
       if (res.ok && res.url) {
         updateTickets({ ticketLogoUrl: res.url });
         onNotify('Logo del ticket actualizado.');
-        return;
+      } else {
+        // Nunca inflar organizations.tickets_config JSONB con Base64 cuando falla Storage/Cloudinary
+        onNotify(res.error || 'No se pudo subir el logo del ticket. Intenta de nuevo.');
       }
+      return;
     }
-    // Fallback seguro local si no hay sesión cloud o el bucket falla
+    // Solo en modo demo local (sin Supabase) se permite Data URL en memoria
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = String(reader.result || '');

@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { BRANCHES } from './inventoryStore';
+import { generateOfflineQrSvg } from '../lib/barcodeSvg';
 import { useAuth } from './authStore';
 import { supabase } from '../lib/supabase';
 import {
@@ -22,6 +23,7 @@ import {
   syncPriceListUpsert,
   syncSaleNumberingDelete,
   syncSaleNumberingUpsert,
+  syncSecurityAuditLogInsert,
   syncStandaloneSellerDelete,
   syncStandaloneSellerUpsert,
   syncWarehouseDelete,
@@ -414,6 +416,7 @@ export interface StandaloneSeller {
   firstName: string;
   lastName: string;
   assignedBranches: string[]; // vacío = Todas las Sucursales
+  commissionPercent?: number; // % de comisión sobre ventas
   createdAt: string;
 }
 
@@ -958,6 +961,7 @@ export interface CombinedSeller {
   source: 'user' | 'standalone';
   email?: string;
   assignedBranches: string[];
+  commissionPercent?: number;
 }
 
 interface PreferencesContextValue extends PreferencesState {
@@ -1431,6 +1435,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       name: `${s.firstName} ${s.lastName}`.trim(),
       source: 'standalone' as const,
       assignedBranches: s.assignedBranches,
+      commissionPercent: s.commissionPercent ?? 0,
     })),
   ];
 
@@ -1500,6 +1505,15 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
           { ...patch, profile: patch.profile ?? 'personalizado' } as Record<string, unknown>,
           'Seguridad de caja'
         );
+        void syncSecurityAuditLogInsert(organizationId, {
+          branchName: prev.activeBranchName,
+          registerName: resolvedActiveRegisterName,
+          action: 'config_cash_security_changed',
+          severity: 'warning',
+          actorName: activeUser ? `${activeUser.firstName} ${activeUser.lastName}`.trim() : 'Administrador',
+          reason: `Cambio en Seguridad de Caja (${Object.keys(patch).join(', ')})`,
+          details: patch as Record<string, unknown>,
+        });
       }
       return { ...prev, cashSecurity: next };
     });
@@ -1771,6 +1785,15 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
         isSeller: patch.isSeller,
         assignedBranchIds: resolvedBranchIds,
         assignedRegisterIds: patch.assignedRegisters,
+      });
+      void syncSecurityAuditLogInsert(organizationId, {
+        branchName: state.activeBranchName,
+        registerName: resolvedActiveRegisterName,
+        action: 'config_user_permissions_changed',
+        severity: 'warning',
+        actorName: activeUser ? `${activeUser.firstName} ${activeUser.lastName}`.trim() : 'Administrador',
+        reason: `Actualización de usuario/permisos (${Object.keys(patch).join(', ')})`,
+        details: { targetUserId: id, ...patch } as Record<string, unknown>,
       });
     }
   };
@@ -2478,6 +2501,7 @@ export function buildConfiguredTicketHtml(params: {
   isOrder?: boolean;
   isReprint?: boolean;
   branchName?: string;
+  branchLocation?: Partial<BranchLocation>;
   registerName?: string;
   sellerName?: string;
   customerName: string;
@@ -2501,7 +2525,16 @@ export function buildConfiguredTicketHtml(params: {
     !rawFooter || /puntualpos/i.test(rawFooter)
       ? `¡Gracias por tu compra en ${general.businessName}!`
       : rawFooter;
-  const address = [
+  const branchAddr = params.branchLocation
+    ? [
+        params.branchLocation.street,
+        params.branchLocation.extNumber,
+        params.branchLocation.postalCode ? `CP ${params.branchLocation.postalCode}` : '',
+      ]
+        .filter(Boolean)
+        .join(', ')
+    : '';
+  const globalAddr = [
     tickets.addressStreet,
     tickets.addressNumber,
     tickets.addressCity,
@@ -2509,6 +2542,7 @@ export function buildConfiguredTicketHtml(params: {
   ]
     .filter(Boolean)
     .join(', ');
+  const address = branchAddr || globalAddr;
 
   const nowStr = new Date().toLocaleString('es-MX', {
     day: '2-digit',
@@ -2518,9 +2552,11 @@ export function buildConfiguredTicketHtml(params: {
     minute: '2-digit',
   });
 
+  const resolvedPhone = params.branchLocation?.phone || general.phone;
+  const resolvedEmail = params.branchLocation?.email || general.email;
   const contactLine = [
-    general.phone ? `Tel: ${general.phone}` : '',
-    general.email || '',
+    resolvedPhone ? `Tel: ${resolvedPhone}` : '',
+    resolvedEmail || '',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -2564,7 +2600,7 @@ export function buildConfiguredTicketHtml(params: {
              <span style="flex:1;height:1px;background:#d4d4d8;max-width:26px;"></span>
            </div>
            ${!compact ? `<div style="font-size:9.5px;color:#52525b;margin-top:2px;">Escanea para facturar y ver tu historial</div>` : ''}
-           <img src="https://api.qrserver.com/v1/create-qr-code/?size=132x132&data=${encodeURIComponent(portalUrl)}" alt="QR Portal" style="width:${compact ? '76px' : '96px'};height:${compact ? '76px' : '96px'};margin:6px auto 4px;display:block;" />
+           ${generateOfflineQrSvg(portalUrl, compact ? 76 : 96)}
            <div style="font-size:8.5px;color:#3f3f46;word-break:break-all;">${shortPortalLabel}</div>
          </div>`
       : '';

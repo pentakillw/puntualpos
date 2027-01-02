@@ -1067,6 +1067,25 @@ export function BusinessProvider({ children }: { children: ReactNode }) {
   );
 
   // Hidratar negocio limpio por tenant + Realtime desde Supabase
+  // Revertir estado optimista local y re-hidratar cuando el usuario descarta un ítem fallido en Outbox
+  useEffect(() => {
+    const onDismissed = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ operation?: string; entityId?: string; orgId?: string }>).detail;
+      if (!detail) return;
+      if (detail.operation === 'complete_pos_sale' && detail.entityId) {
+        setState((prev) => ({
+          ...prev,
+          sales: prev.sales.filter((s) => s.id !== detail.entityId),
+        }));
+      }
+      if (organizationId && isAuthenticated) {
+        void hydrateFromCloud(organizationId);
+      }
+    };
+    window.addEventListener('puntualpos:outbox-dismissed', onDismissed);
+    return () => window.removeEventListener('puntualpos:outbox-dismissed', onDismissed);
+  }, [organizationId, isAuthenticated, hydrateFromCloud]);
+
   useEffect(() => {
     if (!configured) return;
     if (loading) return;

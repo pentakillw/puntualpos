@@ -1231,6 +1231,14 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
   const { products, purchases } = useInventory();
   const { sales, moneyMovements } = useBusiness();
   const { branchList } = useTenantBranches();
+  const { hasPermission, canAccessBranch, allSellers } = usePreferences();
+
+  const canSeeCost = hasPermission('productos.ver_costo');
+  const canSeeFinance = hasPermission('reportes.finanzas');
+  const allowedBranches = useMemo(
+    () => branchList.filter((b) => canAccessBranch(b)),
+    [branchList, canAccessBranch]
+  );
 
   const [branch, setBranch] = useState<'all' | BranchName>('all');
   const [range, setRange] = useState<'7' | '30' | '90'>('30');
@@ -1241,44 +1249,81 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
   const filteredSales = useMemo(
     () =>
       sales.filter((s) => {
+        if (!canAccessBranch(s.branch)) return false;
         if (branch !== 'all' && s.branch !== branch) return false;
         const ts = new Date(s.date).getTime();
         return Number.isNaN(ts) || ts >= cutoffMs;
       }),
-    [sales, branch, cutoffMs]
+    [sales, branch, cutoffMs, canAccessBranch]
   );
 
   const filteredMovements = useMemo(
     () =>
       moneyMovements.filter((m) => {
+        if (!canAccessBranch(m.branch)) return false;
         if (branch !== 'all' && m.branch !== branch) return false;
         const ts = new Date(m.date).getTime();
         return Number.isNaN(ts) || ts >= cutoffMs;
       }),
-    [moneyMovements, branch, cutoffMs]
+    [moneyMovements, branch, cutoffMs, canAccessBranch]
   );
 
   const onlyPurchases = useMemo(
     () =>
       purchases.filter((p) => {
         if (p.kind !== 'compra') return false;
+        if (!canAccessBranch(p.branch)) return false;
         if (branch !== 'all' && p.branch !== branch) return false;
         const ts = new Date(p.date).getTime();
         return Number.isNaN(ts) || ts >= cutoffMs;
       }),
-    [purchases, branch, cutoffMs]
+    [purchases, branch, cutoffMs, canAccessBranch]
   );
 
   const onlyExpenses = useMemo(
     () =>
       purchases.filter((p) => {
         if (p.kind !== 'gasto') return false;
+        if (!canAccessBranch(p.branch)) return false;
         if (branch !== 'all' && p.branch !== branch) return false;
         const ts = new Date(p.date).getTime();
         return Number.isNaN(ts) || ts >= cutoffMs;
       }),
-    [purchases, branch, cutoffMs]
+    [purchases, branch, cutoffMs, canAccessBranch]
   );
+
+  // Sparklines reales de 7 tramos dentro del rango seleccionado (7 / 30 / 90 días)
+  const sparklines = useMemo(() => {
+    const buckets = 7;
+    const now = Date.now();
+    const spanMs = Math.max(1, now - cutoffMs);
+    const counts = new Array<number>(buckets).fill(0);
+    const revs = new Array<number>(buckets).fill(0);
+    const margins = new Array<number>(buckets).fill(0);
+
+    for (const s of filteredSales) {
+      const ts = new Date(s.date).getTime();
+      const idx = Number.isNaN(ts)
+        ? buckets - 1
+        : Math.min(buckets - 1, Math.max(0, Math.floor(((ts - cutoffMs) / spanMs) * buckets)));
+      counts[idx] += 1;
+      revs[idx] += s.total;
+      const saleCost = s.items.reduce((a, i) => a + i.unitCost * i.quantity, 0);
+      margins[idx] += Math.max(0, s.total - saleCost);
+    }
+
+    const normalize = (arr: number[]) => {
+      const max = Math.max(...arr, 0);
+      if (max <= 0) return arr.map(() => 10);
+      return arr.map((v) => Math.max(10, Math.round((v / max) * 100)));
+    };
+
+    return {
+      count: normalize(counts),
+      revenue: normalize(revs),
+      margin: normalize(margins),
+    };
+  }, [filteredSales, cutoffMs]);
 
   const totalRevenue = round2(filteredSales.reduce((s, x) => s + x.total, 0));
   const totalCostSold = round2(
@@ -1287,6 +1332,22 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
   const totalMargin = round2(totalRevenue - totalCostSold);
   const totalExpensesAmt = round2(onlyExpenses.reduce((s, e) => s + e.total, 0));
   const netProfit = round2(totalMargin - totalExpensesAmt);
+
+  const bySeller = useMemo(() => {
+    const rateByName = new Map<string, number>();
+    allSellers.forEach((s) => rateByName.set(s.name.toLowerCase(), s.commissionPercent ?? 0));
+    const map = new Map<string, { name: string; count: number; total: number; rate: number; commission: number }>();
+    for (const s of filteredSales) {
+      const name = s.seller || s.cashier || 'Sin vendedor';
+      const rate = rateByName.get(name.toLowerCase()) ?? 0;
+      const cur = map.get(name) || { name, count: 0, total: 0, rate, commission: 0 };
+      cur.count += 1;
+      cur.total = round2(cur.total + s.total);
+      cur.commission = round2(cur.total * (rate / 100));
+      map.set(name, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => b.total - a.total);
+  }, [filteredSales, allSellers]);
 
   const byClient = useMemo(() => {
     const map = new Map<string, { name: string; count: number; total: number }>();
@@ -1591,7 +1652,7 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
             className="rounded-xl border border-carbon-200 bg-white px-3 py-2 text-xs font-semibold"
           >
             <option value="all">Todas las Sucursales</option>
-            {branchList.map((b) => (
+            {allowedBranches.map((b) => (
               <option key={b} value={b}>{b}</option>
             ))}
           </select>
@@ -1610,11 +1671,13 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
       {/* SECCIÓN VENTAS */}
       <section className="space-y-3">
         <h2 className="font-display text-sm font-bold text-carbon-900 uppercase tracking-wider">Ventas</h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className={`grid grid-cols-1 ${canSeeCost ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4`}>
           {[
-            { label: 'Ventas', value: String(filteredSales.length), target: 'sales_list' as const },
-            { label: 'Facturación', value: formatMXN(totalRevenue), target: 'sales_list' as const },
-            { label: 'Margen', value: formatMXN(totalMargin), target: 'top_products' as const },
+            { label: 'Ventas', value: String(filteredSales.length), target: 'sales_list' as const, bars: sparklines.count },
+            { label: 'Facturación', value: formatMXN(totalRevenue), target: 'sales_list' as const, bars: sparklines.revenue },
+            ...(canSeeCost
+              ? [{ label: 'Margen', value: formatMXN(totalMargin), target: 'top_products' as const, bars: sparklines.margin }]
+              : []),
           ].map((kpi) => (
             <div key={kpi.label} className="premium-card rounded-2xl p-5 space-y-3">
               <div className="flex items-center justify-between">
@@ -1629,11 +1692,11 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
               </div>
               <p className="text-2xl font-extrabold text-carbon-950 tabular-nums">{kpi.value}</p>
               <div className="h-12 flex items-end gap-1.5 pt-2">
-                {[28, 42, 35, 65, 52, 90, 74].map((h, i) => (
+                {kpi.bars.map((h, i) => (
                   <div
                     key={i}
                     style={{ height: `${h}%` }}
-                    className="flex-1 rounded-t-md bg-gradient-to-t from-emerald-600/80 to-emerald-400/90"
+                    className="flex-1 rounded-t-md bg-gradient-to-t from-emerald-600/80 to-emerald-400/90 transition-all"
                   />
                 ))}
               </div>
@@ -1641,7 +1704,7 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
           ))}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className={`grid grid-cols-1 ${canSeeCost ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4`}>
           <div className="premium-card rounded-2xl p-5 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-carbon-900">Productos más Vendidos</span>
@@ -1659,22 +1722,24 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
             </div>
           </div>
 
-          <div className="premium-card rounded-2xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-carbon-900">Productos con más Margen</span>
-              <button type="button" onClick={() => setDrill('top_products')} className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer">
-                Ver reporte
-              </button>
+          {canSeeCost && (
+            <div className="premium-card rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-carbon-900">Productos con más Margen</span>
+                <button type="button" onClick={() => setDrill('top_products')} className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer">
+                  Ver reporte
+                </button>
+              </div>
+              <div className="space-y-2 text-xs">
+                {[...productAgg].sort((a, b) => b.margin - a.margin).slice(0, 4).map((p) => (
+                  <div key={p.id} className="flex justify-between">
+                    <span className="text-carbon-700 truncate pr-2">{p.name}</span>
+                    <span className="font-bold text-emerald-700 tabular-nums">{formatMXN(p.margin)}</span>
+                  </div>
+                ))}
+              </div>
             </div>
-            <div className="space-y-2 text-xs">
-              {[...productAgg].sort((a, b) => b.margin - a.margin).slice(0, 4).map((p) => (
-                <div key={p.id} className="flex justify-between">
-                  <span className="text-carbon-700 truncate pr-2">{p.name}</span>
-                  <span className="font-bold text-emerald-700 tabular-nums">{formatMXN(p.margin)}</span>
-                </div>
-              ))}
-            </div>
-          </div>
+          )}
 
           <div className="premium-card rounded-2xl p-5 space-y-3">
             <div className="flex items-center justify-between">
@@ -1690,6 +1755,34 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
                   <span className="font-bold tabular-nums">{formatMXN(r.total)}</span>
                 </div>
               ))}
+            </div>
+          </div>
+
+          <div className="premium-card rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-carbon-900">Ventas y Comisiones por Vendedor</span>
+              <span className="text-[11px] text-carbon-400">{bySeller.length} vendedor(es)</span>
+            </div>
+            <div className="space-y-2 text-xs">
+              {bySeller.length === 0 ? (
+                <p className="text-carbon-400">Sin ventas en este periodo.</p>
+              ) : (
+                bySeller.slice(0, 5).map((v) => (
+                  <div key={v.name} className="flex items-center justify-between gap-2">
+                    <span className="text-carbon-700 truncate">
+                      {v.name} <span className="text-[10px] text-carbon-400">({v.count})</span>
+                    </span>
+                    <span className="text-right tabular-nums shrink-0">
+                      <span className="font-bold text-carbon-950">{formatMXN(v.total)}</span>
+                      {v.rate > 0 && (
+                        <span className="ml-1.5 text-[10px] font-bold text-emerald-700">
+                          ({v.rate}% = {formatMXN(v.commission)})
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>
@@ -1711,16 +1804,18 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
                 <p className="text-[11px] text-carbon-500">Valor Total</p>
                 <p className="text-xl font-extrabold text-carbon-950 tabular-nums">{formatMXN(invValuation.valorTotal)}</p>
               </div>
-              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-carbon-100">
-                <div>
-                  <p className="text-[10px] text-carbon-500">Costo Total</p>
-                  <p className="text-xs font-bold tabular-nums">{formatMXN(invValuation.costoTotal)}</p>
+              {canSeeCost && (
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-carbon-100">
+                  <div>
+                    <p className="text-[10px] text-carbon-500">Costo Total</p>
+                    <p className="text-xs font-bold tabular-nums">{formatMXN(invValuation.costoTotal)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-carbon-500">Margen Total</p>
+                    <p className="text-xs font-bold text-emerald-700 tabular-nums">{formatMXN(invValuation.margenTotal)}</p>
+                  </div>
                 </div>
-                <div>
-                  <p className="text-[10px] text-carbon-500">Margen Total</p>
-                  <p className="text-xs font-bold text-emerald-700 tabular-nums">{formatMXN(invValuation.margenTotal)}</p>
-                </div>
-              </div>
+              )}
             </div>
           </div>
 
@@ -1770,16 +1865,19 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
       </section>
 
       {/* SECCIÓN FINANZAS Y COMPRAS */}
+      {canSeeFinance && (
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-sm font-bold text-carbon-900 uppercase tracking-wider">Finanzas, Compras y Gastos</h2>
-          <div className="inline-flex items-center gap-3 rounded-xl bg-carbon-950 text-white px-3.5 py-1.5 text-xs">
-            <span className="text-carbon-400">Utilidad Neta ({range}d):</span>
-            <span className={`font-extrabold tabular-nums ${netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-              {formatMXN(netProfit)}
-            </span>
-            <span className="text-[10px] text-carbon-400">(Margen {formatMXN(totalMargin)} − Gastos {formatMXN(totalExpensesAmt)})</span>
-          </div>
+          {canSeeCost && (
+            <div className="inline-flex items-center gap-3 rounded-xl bg-carbon-950 text-white px-3.5 py-1.5 text-xs">
+              <span className="text-carbon-400">Utilidad Neta ({range}d):</span>
+              <span className={`font-extrabold tabular-nums ${netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {formatMXN(netProfit)}
+              </span>
+              <span className="text-[10px] text-carbon-400">(Margen {formatMXN(totalMargin)} − Gastos {formatMXN(totalExpensesAmt)})</span>
+            </div>
+          )}
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="premium-card rounded-2xl p-5 space-y-3">
@@ -1836,6 +1934,7 @@ export function ReportsModule({ onNotify }: { onNotify: (msg: string) => void })
           </div>
         </div>
       </section>
+      )}
 
       <div className="hidden">
         <TrendingUp />

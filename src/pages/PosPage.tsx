@@ -11,6 +11,7 @@ import {
   Percent,
   Plus,
   Search,
+  ShoppingBag,
   ShoppingCart,
   StickyNote,
   Store,
@@ -123,15 +124,20 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
     branchAccessibleRegisters.find((r) => r.isDefault)?.name ||
     branchAccessibleRegisters[0]?.name ||
     'Caja Principal';
-  const dynamicSellers = useMemo(
-    () =>
-      allSellers.length > 0
-        ? allSellers.map((s) => s.name)
-        : contained
-          ? posSellers
-          : [activeCashierName],
-    [allSellers, contained, activeCashierName]
-  );
+  const canAssignSeller = hasPermission('ventas.pos.asignar_vendedores');
+  const dynamicSellers = useMemo(() => {
+    const branchSellers = allSellers.filter(
+      (s) => s.assignedBranches.length === 0 || s.assignedBranches.includes(activeBranchName)
+    );
+    if (!canAssignSeller) {
+      return [activeCashierName];
+    }
+    return branchSellers.length > 0
+      ? branchSellers.map((s) => s.name)
+      : contained
+        ? posSellers
+        : [activeCashierName];
+  }, [allSellers, activeBranchName, canAssignSeller, contained, activeCashierName]);
   const activePreset = industryPosCatalog[activeIndustry] ?? industryPosCatalog.abarrotes;
   const products = useMemo<PosProduct[]>(() => {
     return inventoryProducts
@@ -242,6 +248,7 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
 
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('Todos');
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
 
   useEffect(() => {
     setSelectedCategory('Todos');
@@ -1469,7 +1476,7 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3 pb-24 lg:pb-3">
                 {filteredProducts.map((prod) => {
                   const inCartQty = activeTab.items.find((i) => i.productId === prod.id)?.quantity ?? 0;
                   return (
@@ -1539,7 +1546,31 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
         </section>
 
         {/* RIGHT COLUMN: Multi-Tab Ticket & Checkout Trigger */}
-        <aside className={`${contained ? 'col-span-4' : 'lg:col-span-5 xl:col-span-4'} bg-white flex flex-col min-h-0`}>
+        <aside
+          className={`${
+            contained
+              ? 'col-span-4 flex'
+              : `${mobileCartOpen ? 'fixed inset-0 z-40 flex' : 'hidden lg:flex'} lg:static lg:z-auto lg:col-span-5 xl:col-span-4`
+          } bg-white flex-col min-h-0`}
+        >
+          {/* Cabecera móvil del carrito deslizable */}
+          {!contained && (
+            <div className="lg:hidden flex items-center justify-between px-4 py-3 bg-carbon-950 text-white shrink-0">
+              <div className="flex items-center gap-2">
+                <ShoppingBag className="h-4 w-4 text-emerald-400" />
+                <span className="font-display text-sm font-bold">
+                  Carrito ({activeTab.items.reduce((s, it) => s + it.quantity, 0)} art.)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileCartOpen(false)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/10 text-xs font-semibold text-white cursor-pointer"
+              >
+                Seguir vendiendo <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
           {/* Multi-tab bar */}
           <div className="px-3 pt-2.5 bg-carbon-100 border-b border-carbon-200 flex items-center gap-1 overflow-x-auto overflow-y-hidden shrink-0">
             {tabs.map((t) => {
@@ -1846,6 +1877,46 @@ export default function PosPage({ contained = false, preloadSampleTicket = false
           </div>
         </aside>
       </div>
+
+      {/* Barra fija inferior móvil en Caja (Ver carrito + Cobrar al instante) */}
+      {!contained && !mobileCartOpen && (
+        <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-carbon-950/95 backdrop-blur-xl border-t border-white/10 px-4 py-3 safe-bottom flex items-center justify-between gap-3 shadow-[0_-10px_28px_-10px_rgba(0,0,0,0.45)]">
+          <button
+            type="button"
+            onClick={() => setMobileCartOpen(true)}
+            className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer"
+          >
+            <span className="relative h-10 w-10 rounded-xl bg-white/10 text-emerald-400 flex items-center justify-center shrink-0">
+              <ShoppingBag className="h-5 w-5" />
+              {activeTab.items.length > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-emerald-500 text-carbon-950 text-[10px] font-extrabold flex items-center justify-center tabular-nums">
+                  {activeTab.items.reduce((s, it) => s + it.quantity, 0)}
+                </span>
+              )}
+            </span>
+            <div className="min-w-0">
+              <p className="text-[11px] text-carbon-400 font-medium leading-tight">
+                {activeTab.items.length === 0 ? 'Carrito vacío' : 'Ver carrito'}
+              </p>
+              <p className="font-display text-lg font-extrabold text-white tabular-nums leading-tight">
+                ${total.toFixed(2)}
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            disabled={activeTab.items.length === 0}
+            onClick={() => {
+              setMobileCartOpen(false);
+              openCheckoutSafely();
+            }}
+            className="px-5 py-3 rounded-xl bg-gradient-to-b from-emerald-400 to-emerald-600 disabled:from-white/10 disabled:to-white/10 disabled:text-carbon-500 text-carbon-950 font-display font-extrabold text-sm shadow-lg shadow-emerald-500/20 cursor-pointer active:scale-95 transition-all shrink-0"
+          >
+            {activeTab.mode === 'pedido' ? 'Registrar Pedido' : 'Cobrar →'}
+          </button>
+        </div>
+      )}
 
       {/* Checkout Command Modal */}
       <AnimatePresence>

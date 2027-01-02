@@ -385,9 +385,39 @@ Deno.serve(async (req) => {
       Array.isArray(saleIds) && saleIds.length > 0
         ? await adminClient
             .from('sale_items')
-            .select('product_id, product_name, quantity, unit_price, sat_key, iva_rate, ieps_rate, products(sat_key, charge_taxes, iva, ieps, unit_sat_key)')
+            .select('product_id, product_name, quantity, unit_price, sat_key, iva_rate, ieps_rate, products(type, kit_billing_mode, sat_key, charge_taxes, iva, ieps, unit_sat_key)')
             .in('sale_id', saleIds)
         : { data: [] };
+
+    // Expandir kits con kit_billing_mode = 'separate' en sus componentes reales de product_recipes
+    const separateKitIds = (saleItems ?? [])
+      .filter((it: Record<string, unknown>) => {
+        const prod = (Array.isArray(it.products) ? it.products[0] : it.products) as Record<string, unknown> | null;
+        return prod?.type === 'kit' && prod?.kit_billing_mode === 'separate' && it.product_id;
+      })
+      .map((it: Record<string, unknown>) => String(it.product_id));
+
+    const kitRecipesByParent = new Map<string, Array<{ component_product_id: string; quantity: number; name: string; sat_key?: string; unit_sat_key?: string; price: number }>>();
+    if (separateKitIds.length > 0) {
+      const { data: recipeRows } = await adminClient
+        .from('product_recipes')
+        .select('parent_product_id, component_product_id, quantity, component:products!component_product_id(name, sat_key, unit_sat_key, cost)')
+        .in('parent_product_id', separateKitIds)
+        .eq('kind', 'kit');
+      for (const r of recipeRows ?? []) {
+        const comp = (Array.isArray(r.component) ? r.component[0] : r.component) as Record<string, unknown> | null;
+        const arr = kitRecipesByParent.get(r.parent_product_id) ?? [];
+        arr.push({
+          component_product_id: r.component_product_id,
+          quantity: Number(r.quantity) || 1,
+          name: String(comp?.name || 'Componente de Kit'),
+          sat_key: comp?.sat_key ? String(comp.sat_key) : undefined,
+          unit_sat_key: comp?.unit_sat_key ? String(comp.unit_sat_key) : 'H87',
+          price: Number(comp?.cost) || 0,
+        });
+        kitRecipesByParent.set(r.parent_product_id, arr);
+      }
+    }
 
     const { data: customerRow } = customerId
       ? await adminClient.from('customers').select('billing, email').eq('id', customerId).maybeSingle()
@@ -401,7 +431,7 @@ Deno.serve(async (req) => {
     const billing = (customerRow?.billing ?? {}) as Record<string, string>;
     const pacItems =
       saleItems && saleItems.length > 0
-        ? saleItems.map((it: Record<string, unknown>) => {
+        ? saleItems.flatMap((it: Record<string, unknown>) => {
             const prod = (Array.isArray(it.products) ? it.products[0] : it.products) as Record<string, unknown> | null;
             const chargeTaxes = prod ? prod.charge_taxes !== false : true;
             const ivaRaw = it.iva_rate != null && Number(it.iva_rate) > 0
@@ -429,7 +459,30 @@ Deno.serve(async (req) => {
               }
             }
 
-            return {
+            // Si el kit está configurado como 'separate', desglosar en sus componentes prorrateando el precio del kit
+            const comps = it.product_id ? kitRecipesByParent.get(String(it.product_id)) : undefined;
+            if (comps && comps.length > 0) {
+              const kitQty = Number(it.quantity) || 1;
+              const kitUnitPrice = Number(it.unit_price) || 0;
+              const totalWeight = comps.reduce((s, c) => s + Math.max(0.01, c.price || 1) * c.quantity, 0) || 1;
+              return comps.map((c) => {
+                const share = (Math.max(0.01, c.price || 1) * c.quantity) / totalWeight;
+                const compUnitPrice = Number(((kitUnitPrice * share) / Math.max(1, c.quantity)).toFixed(2));
+                return {
+                  quantity: kitQty * c.quantity,
+                  product: {
+                    description: c.name,
+                    product_key: parseSatKey(c.sat_key || prod?.sat_key),
+                    unit_key: c.unit_sat_key || 'H87',
+                    price: compUnitPrice,
+                    tax_included: true,
+                    ...(taxes.length > 0 ? { taxes } : {}),
+                  },
+                };
+              });
+            }
+
+            return [{
               quantity: Number(it.quantity) || 1,
               product: {
                 description: String(it.product_name || 'Producto'),
@@ -439,7 +492,7 @@ Deno.serve(async (req) => {
                 tax_included: true,
                 ...(taxes.length > 0 ? { taxes } : {}),
               },
-            };
+            }];
           })
         : [
             {

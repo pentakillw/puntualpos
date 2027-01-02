@@ -409,8 +409,11 @@ function QuotesSection({
 }) {
   const { products, applySaleStockMovement } = useInventory();
   const { customers, quotes, addQuote, updateQuote, addQuoteComment, convertQuoteToSale, deleteQuote } = useBusiness();
-  const { general, quotesConfig, customerPrefs, allSellers, consumeNextSaleFolio, resolvedActiveRegisterName } = usePreferences();
-  const sellerNames = allSellers.length > 0 ? allSellers.map((s) => s.name) : posSellers;
+  const { general, quotesConfig, customerPrefs, allSellers, activeBranchName, consumeNextSaleFolio, resolvedActiveRegisterName } = usePreferences();
+  const branchFilteredSellers = allSellers.filter(
+    (s) => s.assignedBranches.length === 0 || s.assignedBranches.includes(activeBranchName)
+  );
+  const sellerNames = branchFilteredSellers.length > 0 ? branchFilteredSellers.map((s) => s.name) : posSellers;
 
   const computeDefaultValidUntil = () => {
     const daysMap: Record<string, number> = {

@@ -1,3 +1,29 @@
+import { BarcodeFormat, QRCodeWriter } from '@zxing/library';
+
+/**
+ * Genera un SVG de código QR 100% offline (escaneable por cualquier cámara) usando @zxing/library.
+ */
+export function generateOfflineQrSvg(text: string, sizePx = 96): string {
+  const safeText = (text || 'https://puntualpos.com').trim();
+  try {
+    const writer = new QRCodeWriter();
+    const matrix = writer.encode(safeText, BarcodeFormat.QR_CODE, 0, 0, new Map());
+    const width = matrix.getWidth();
+    const height = matrix.getHeight();
+    const paths: string[] = [];
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (matrix.get(x, y)) {
+          paths.push(`M${x},${y}h1v1h-1z`);
+        }
+      }
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${sizePx}" height="${sizePx}" style="width:${sizePx}px;height:${sizePx}px;margin:6px auto 4px;display:block;shape-rendering:crispEdges;"><rect width="100%" height="100%" fill="#ffffff"/><path d="${paths.join('')}" fill="#09090b"/></svg>`;
+  } catch {
+    return `<div style="width:${sizePx}px;height:${sizePx}px;margin:6px auto 4px;border:1px dashed #999;display:flex;align-items:center;justify-content:center;font-size:9px;color:#555;">QR</div>`;
+  }
+}
+
 /**
  * Generador puro de códigos de barras Code 128B en SVG (sin dependencias externas).
  * Produce barras 100% escaneables por lectores láser, USB HID y cámara (ZXing).

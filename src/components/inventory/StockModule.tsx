@@ -18,6 +18,7 @@ import {
   Play,
   Plus,
   Printer,
+  ScanBarcode,
   Search,
   Send,
   SlidersHorizontal,
@@ -36,6 +37,7 @@ import {
   getProductReservedStock,
   getProductTotalStock,
   openPrintableDocument,
+  openThermalTicketDocument,
   useInventory,
   type BranchName,
   type InventoryProduct,
@@ -44,6 +46,7 @@ import {
   type StockTransfer,
 } from '../../data/inventoryStore';
 import { KardexView, QuickCreateProductModal } from './ProductsModule';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { usePreferences } from '../../data/preferencesStore';
 import {
   ConfirmModal,
@@ -830,10 +833,16 @@ function AdjustmentsSection({ onNotify }: { onNotify: (msg: string) => void }) {
     updateAdjustmentNotes,
   } = useInventory();
   const { branchList, defaultBranch } = useTenantBranches();
+  const { activeUser, hasPermission, tickets, general } = usePreferences();
+  const canViewCost = hasPermission('productos.ver_costo');
+  const currentUserLabel = activeUser
+    ? `${activeUser.firstName} ${activeUser.lastName}`.trim() || activeUser.email
+    : CURRENT_USER;
 
   const [view, setView] = useState<'list' | 'create' | 'detail'>('list');
   const [createKind, setCreateKind] = useState<StockAdjustment['kind']>('entrada');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   // List state
   const [tab, setTab] = useState<'todos' | 'conteo' | 'entrada' | 'salida'>('todos');
@@ -933,7 +942,16 @@ function AdjustmentsSection({ onNotify }: { onNotify: (msg: string) => void }) {
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div className="lg:col-span-2 premium-card rounded-2xl p-5 space-y-4">
-            <h3 className="font-display text-sm font-bold text-carbon-950">{subTitleMap[createKind]}</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-bold text-carbon-950">{subTitleMap[createKind]}</h3>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold cursor-pointer"
+              >
+                <ScanBarcode className="h-3.5 w-3.5" /> Escanear (+1)
+              </button>
+            </div>
             <ProductSearchDropdown
               value={prodQuery}
               onChange={setProdQuery}
@@ -1106,6 +1124,31 @@ function AdjustmentsSection({ onNotify }: { onNotify: (msg: string) => void }) {
             onNotify(`Producto "${p.name}" creado y añadido.`);
           }}
         />
+        <BarcodeScannerModal
+          open={scannerOpen}
+          onClose={() => setScannerOpen(false)}
+          title={`Escanear para ${titleMap[createKind]}`}
+          onDetected={(rawCode) => {
+            const clean = rawCode.trim().toLowerCase();
+            const match = physicalProducts.find(
+              (p) => p.barcode?.toLowerCase() === clean || p.sku?.toLowerCase() === clean
+            );
+            if (!match) {
+              onNotify(`Código "${rawCode}" no encontrado en productos con seguimiento de stock.`);
+              return;
+            }
+            setDraftItems((prev) => {
+              const idx = prev.findIndex((d) => d.productId === match.id);
+              if (idx >= 0) {
+                const next = [...prev];
+                next[idx] = { ...next[idx], qty: next[idx].qty + 1 };
+                return next;
+              }
+              return [...prev, { productId: match.id, qty: 1 }];
+            });
+            onNotify(`+1 ${match.name} escaneado.`);
+          }}
+        />
       </div>
     );
   }
@@ -1138,11 +1181,35 @@ function AdjustmentsSection({ onNotify }: { onNotify: (msg: string) => void }) {
             }</td></tr>`
         )
         .join('');
+      const diffText = canViewCost ? ` · <strong>Diferencia:</strong> ${formatMXN(diffMoney)}` : '';
+      if (ticket) {
+        const thermalBody = `
+          <div style="text-align:center;margin-bottom:8px;">
+            <div style="font-weight:800;font-size:13px;">${general.businessName || 'PuntualPOS'}</div>
+            <div style="font-size:11px;font-weight:700;">${labelKind} #${selected.number}</div>
+            <div style="font-size:10px;color:#555;">${selected.branch} · ${selected.status}</div>
+          </div>
+          <div style="border-top:1px dashed #333;margin:6px 0;"></div>
+          <table style="width:100%;font-size:11px;border-collapse:collapse;">
+            <thead><tr><th style="text-align:left;">Producto</th><th style="text-align:right;">Cant.</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+          <div style="border-top:1px dashed #333;margin:6px 0;"></div>
+          <div style="font-size:11px;">
+            <div>Faltantes: <strong>${faltantes}</strong> · Sobrantes: <strong>${sobrantes}</strong></div>
+            ${canViewCost ? `<div>Diferencia: <strong>${formatMXN(diffMoney)}</strong></div>` : ''}
+          </div>
+        `;
+        openThermalTicketDocument(`Ticket ${labelKind} #${selected.number}`, thermalBody, {
+          paperWidthMm: tickets.paperWidthMm,
+        });
+        return;
+      }
       openPrintableDocument(
-        `${ticket ? 'Ticket ' : ''}${labelKind} #${selected.number}`,
+        `${labelKind} #${selected.number}`,
         `<p><strong>Ubicación:</strong> ${selected.branch} · <strong>Estado:</strong> ${selected.status}</p>
          <table><thead><tr><th>Producto</th><th class="num">Recuento / Cant.</th></tr></thead><tbody>${rows}</tbody></table>
-         <p><strong>Faltantes:</strong> ${faltantes} · <strong>Sobrantes:</strong> ${sobrantes} · <strong>Diferencia:</strong> ${formatMXN(diffMoney)}</p>`
+         <p><strong>Faltantes:</strong> ${faltantes} · <strong>Sobrantes:</strong> ${sobrantes}${diffText}</p>`
       );
     };
 
@@ -1280,7 +1347,7 @@ function AdjustmentsSection({ onNotify }: { onNotify: (msg: string) => void }) {
                 </tbody>
               </table>
 
-              <div className="grid grid-cols-3 gap-4 px-5 py-4 bg-carbon-50/70 border-t border-carbon-100">
+              <div className={`grid ${canViewCost ? 'grid-cols-3' : 'grid-cols-2'} gap-4 px-5 py-4 bg-carbon-50/70 border-t border-carbon-100`}>
                 <div>
                   <p className="text-[11px] text-carbon-500">Faltantes</p>
                   <p className="text-lg font-extrabold text-carbon-950 tabular-nums">{faltantes}</p>
@@ -1289,15 +1356,17 @@ function AdjustmentsSection({ onNotify }: { onNotify: (msg: string) => void }) {
                   <p className="text-[11px] text-carbon-500">Sobrantes</p>
                   <p className="text-lg font-extrabold text-carbon-950 tabular-nums">{sobrantes}</p>
                 </div>
-                <div>
-                  <p className="text-[11px] text-carbon-500">Diferencia</p>
-                  <p className="text-lg font-extrabold text-carbon-950 tabular-nums">
-                    {formatMXN(Math.abs(diffMoney))}{' '}
-                    <span className={`text-xs font-bold ${diffMoney >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                      {diffMoney >= 0 ? '↑ ganancia' : '↓ pérdida'}
-                    </span>
-                  </p>
-                </div>
+                {canViewCost && (
+                  <div>
+                    <p className="text-[11px] text-carbon-500">Diferencia</p>
+                    <p className="text-lg font-extrabold text-carbon-950 tabular-nums">
+                      {formatMXN(Math.abs(diffMoney))}{' '}
+                      <span className={`text-xs font-bold ${diffMoney >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                        {diffMoney >= 0 ? '↑ ganancia' : '↓ pérdida'}
+                      </span>
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1315,8 +1384,11 @@ function AdjustmentsSection({ onNotify }: { onNotify: (msg: string) => void }) {
                 }}
                 className="flex items-center gap-2"
               >
-                <span className="h-8 w-8 rounded-full bg-carbon-950 text-emerald-400 text-xs font-bold flex items-center justify-center shrink-0">
-                  {CURRENT_USER.charAt(0)}
+                <span
+                  title={currentUserLabel}
+                  className="h-8 w-8 rounded-full bg-carbon-950 text-emerald-400 text-xs font-bold flex items-center justify-center shrink-0"
+                >
+                  {currentUserLabel.charAt(0).toUpperCase()}
                 </span>
                 <input
                   type="text"
@@ -1613,7 +1685,10 @@ function ManufacturingSection({
     addManufacturingComment,
   } = useInventory();
   const { branchList, defaultBranch } = useTenantBranches();
-  const { productPrefs } = usePreferences();
+  const { productPrefs, activeUser } = usePreferences();
+  const currentUserLabel = activeUser
+    ? `${activeUser.firstName} ${activeUser.lastName}`.trim() || activeUser.email
+    : CURRENT_USER;
 
   const [view, setView] = useState<'list' | 'create' | 'detail'>('list');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -2104,8 +2179,11 @@ function ManufacturingSection({
                 }}
                 className="flex items-center gap-2"
               >
-                <span className="h-8 w-8 rounded-full bg-carbon-950 text-emerald-400 text-xs font-bold flex items-center justify-center shrink-0">
-                  {CURRENT_USER.charAt(0)}
+                <span
+                  title={currentUserLabel}
+                  className="h-8 w-8 rounded-full bg-carbon-950 text-emerald-400 text-xs font-bold flex items-center justify-center shrink-0"
+                >
+                  {currentUserLabel.charAt(0).toUpperCase()}
                 </span>
                 <input
                   type="text"

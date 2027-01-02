@@ -249,22 +249,44 @@ export function PreferencesModule({ initialTab = 'general', onNotify }: Preferen
         </nav>
       </aside>
 
-      {/* Selector móvil */}
-      <div className="lg:hidden w-full">
-        <label className="block text-[11px] font-bold uppercase tracking-wider text-carbon-500 mb-1.5">
-          Sección de Preferencias
-        </label>
+      {/* Selector móvil: píldoras táctiles deslizables + selector completo */}
+      <div className="lg:hidden w-full space-y-2.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          {PREF_NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setEditBranchId(undefined);
+                  setActiveTab(item.id);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-carbon-950 text-white border-carbon-950 shadow-xs'
+                    : 'bg-white text-carbon-700 border-carbon-200 hover:border-emerald-400'
+                }`}
+              >
+                <Icon className={`h-3.5 w-3.5 ${isActive ? 'text-emerald-400' : 'text-carbon-400'}`} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
         <select
           value={activeTab}
           onChange={(e) => {
             setEditBranchId(undefined);
             setActiveTab(e.target.value as PreferencesTabId);
           }}
-          className="w-full rounded-xl border border-carbon-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-carbon-900 shadow-xs"
+          aria-label="Seleccionar sección de Preferencias"
+          className="w-full rounded-xl border border-carbon-200 bg-white px-3.5 py-2 text-xs font-semibold text-carbon-800 shadow-xs"
         >
           {PREF_NAV_ITEMS.map((item) => (
             <option key={item.id} value={item.id}>
-              {item.label}
+              Ir a: {item.label}
             </option>
           ))}
         </select>

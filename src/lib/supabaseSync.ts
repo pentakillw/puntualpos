@@ -230,34 +230,88 @@ export async function syncWarehouseDelete(orgId: string, id: string): Promise<{ 
   return { ok: true };
 }
 
-export async function syncStandaloneSellerUpsert(orgId: string, s: StandaloneSeller): Promise<SyncResult> {
+export async function syncStandaloneSellerUpsert(
+  orgId: string,
+  s: StandaloneSeller,
+  skipOutboxOnFail = false
+): Promise<{ ok: boolean; retryable?: boolean; error?: string }> {
   if (!supabase) return { ok: true };
-  const brMap = await getBranchMap(orgId);
-  const assignedBranchIds = (s.assignedBranches ?? [])
-    .map((name) => brMap.get(name))
-    .filter((id): id is string => Boolean(id && isUuid(id)));
-  const { error } = await supabase.from('standalone_sellers').upsert({
-    id: s.id,
-    organization_id: orgId,
-    first_name: s.firstName,
-    last_name: s.lastName,
-    assigned_branch_ids: assignedBranchIds,
-  });
-  if (error) {
-    console.error('[PuntualPOS] Error guardando vendedor en Supabase:', error);
-    return { ok: false, error: error.message };
+  try {
+    const brMap = await getBranchMap(orgId);
+    const assignedBranchIds = (s.assignedBranches ?? [])
+      .map((name) => brMap.get(name))
+      .filter((id): id is string => Boolean(id && isUuid(id)));
+    const { error } = await supabase.from('standalone_sellers').upsert({
+      id: s.id,
+      organization_id: orgId,
+      first_name: s.firstName,
+      last_name: s.lastName,
+      assigned_branch_ids: assignedBranchIds,
+    });
+    if (error) {
+      console.error('[PuntualPOS] Error guardando vendedor en Supabase:', error);
+      if (!skipOutboxOnFail) {
+        await enqueueMutation({
+          orgId,
+          operation: 'upsert_standalone_seller',
+          label: `Vendedor: ${s.firstName}`,
+          entityId: s.id,
+          payload: { seller: s },
+        });
+      }
+      return { ok: false, retryable: isRetryableSupabaseError(error), error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Error de red guardando vendedor';
+    if (!skipOutboxOnFail) {
+      await enqueueMutation({
+        orgId,
+        operation: 'upsert_standalone_seller',
+        label: `Vendedor: ${s.firstName}`,
+        entityId: s.id,
+        payload: { seller: s },
+      });
+    }
+    return { ok: false, retryable: true, error: msg };
   }
-  return { ok: true };
 }
 
-export async function syncStandaloneSellerDelete(orgId: string, id: string): Promise<SyncResult> {
+export async function syncStandaloneSellerDelete(
+  orgId: string,
+  id: string,
+  skipOutboxOnFail = false
+): Promise<{ ok: boolean; retryable?: boolean; error?: string }> {
   if (!supabase || !isUuid(id)) return { ok: true };
-  const { error } = await supabase.from('standalone_sellers').delete().eq('id', id).eq('organization_id', orgId);
-  if (error) {
-    console.error('[PuntualPOS] Error eliminando vendedor en Supabase:', error);
-    return { ok: false, error: error.message };
+  try {
+    const { error } = await supabase.from('standalone_sellers').delete().eq('id', id).eq('organization_id', orgId);
+    if (error) {
+      console.error('[PuntualPOS] Error eliminando vendedor en Supabase:', error);
+      if (!skipOutboxOnFail) {
+        await enqueueMutation({
+          orgId,
+          operation: 'delete_standalone_seller',
+          label: 'Eliminar vendedor',
+          entityId: id,
+          payload: { id },
+        });
+      }
+      return { ok: false, retryable: isRetryableSupabaseError(error), error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Error de red eliminando vendedor';
+    if (!skipOutboxOnFail) {
+      await enqueueMutation({
+        orgId,
+        operation: 'delete_standalone_seller',
+        label: 'Eliminar vendedor',
+        entityId: id,
+        payload: { id },
+      });
+    }
+    return { ok: false, retryable: true, error: msg };
   }
-  return { ok: true };
 }
 
 export async function syncCashRegisterUpsert(
@@ -1293,39 +1347,81 @@ export async function syncPurchaseDelete(orgId: string, id: string): Promise<Syn
   return { ok: true };
 }
 
-export async function syncTransferUpsert(orgId: string, t: StockTransfer) {
-  if (!supabase) return;
-  const [origId, destId] = await Promise.all([
-    resolveBranchId(orgId, t.origin),
-    resolveBranchId(orgId, t.destination),
-  ]);
-  if (!origId || !destId) return;
-  await supabase.from('stock_transfers').upsert({
-    id: t.id,
-    organization_id: orgId,
-    number: t.number,
-    origin_branch_id: origId,
-    destination_branch_id: destId,
-    status: t.status,
-    sent_by: t.sentBy,
-    received_by: t.receivedBy ?? null,
-    notes: t.notes ?? null,
-    history: t.history,
-    sent_at: t.sentAt ?? null,
-    received_at: t.receivedAt ?? null,
-  });
-  await supabase.from('stock_transfer_items').delete().eq('transfer_id', t.id);
-  const validItems = t.items.filter((it) => isUuid(it.productId));
-  if (validItems.length > 0) {
-    await supabase.from('stock_transfer_items').insert(
-      validItems.map((it) => ({
-        transfer_id: t.id,
-        product_id: it.productId,
-        product_name: it.productName,
-        sent_qty: it.sentQty,
-        received_qty: it.receivedQty,
-      }))
-    );
+export async function syncTransferUpsert(
+  orgId: string,
+  t: StockTransfer,
+  skipOutboxOnFail = false
+): Promise<{ ok: boolean; retryable?: boolean; error?: string }> {
+  if (!supabase) return { ok: true };
+  try {
+    const [origId, destId] = await Promise.all([
+      resolveBranchId(orgId, t.origin),
+      resolveBranchId(orgId, t.destination),
+    ]);
+    if (!origId || !destId) {
+      if (!skipOutboxOnFail) {
+        await enqueueMutation({
+          orgId,
+          operation: 'upsert_transfer',
+          label: `Traspaso #${t.number}`,
+          entityId: t.id,
+          payload: { transfer: t },
+        });
+      }
+      return { ok: false, retryable: true, error: 'Sucursales no resueltas todavía' };
+    }
+    const { error } = await supabase.from('stock_transfers').upsert({
+      id: t.id,
+      organization_id: orgId,
+      number: t.number,
+      origin_branch_id: origId,
+      destination_branch_id: destId,
+      status: t.status,
+      sent_by: t.sentBy,
+      received_by: t.receivedBy ?? null,
+      notes: t.notes ?? null,
+      history: t.history,
+      sent_at: t.sentAt ?? null,
+      received_at: t.receivedAt ?? null,
+    });
+    if (error) {
+      if (!skipOutboxOnFail) {
+        await enqueueMutation({
+          orgId,
+          operation: 'upsert_transfer',
+          label: `Traspaso #${t.number}`,
+          entityId: t.id,
+          payload: { transfer: t },
+        });
+      }
+      return { ok: false, retryable: isRetryableSupabaseError(error), error: error.message };
+    }
+    await supabase.from('stock_transfer_items').delete().eq('transfer_id', t.id);
+    const validItems = t.items.filter((it) => isUuid(it.productId));
+    if (validItems.length > 0) {
+      await supabase.from('stock_transfer_items').insert(
+        validItems.map((it) => ({
+          transfer_id: t.id,
+          product_id: it.productId,
+          product_name: it.productName,
+          sent_qty: it.sentQty,
+          received_qty: it.receivedQty,
+        }))
+      );
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Error de red guardando traspaso';
+    if (!skipOutboxOnFail) {
+      await enqueueMutation({
+        orgId,
+        operation: 'upsert_transfer',
+        label: `Traspaso #${t.number}`,
+        entityId: t.id,
+        payload: { transfer: t },
+      });
+    }
+    return { ok: false, retryable: true, error: msg };
   }
 }
 
@@ -1339,36 +1435,78 @@ export async function syncTransferDelete(orgId: string, id: string): Promise<Syn
   return { ok: true };
 }
 
-export async function syncAdjustmentUpsert(orgId: string, a: StockAdjustment) {
-  if (!supabase) return;
-  const brId = await resolveBranchId(orgId, a.branch);
-  if (!brId) return;
-  await supabase.from('stock_adjustments').upsert({
-    id: a.id,
-    organization_id: orgId,
-    number: a.number,
-    kind: a.kind,
-    branch_id: brId,
-    reason: a.reason,
-    status: a.status,
-    user_name: a.user,
-    notes: a.notes ?? null,
-    history: a.history,
-  });
-  await supabase.from('stock_adjustment_items').delete().eq('adjustment_id', a.id);
-  const validItems = a.items.filter((it) => isUuid(it.productId));
-  if (validItems.length > 0) {
-    await supabase.from('stock_adjustment_items').insert(
-      validItems.map((it) => ({
-        adjustment_id: a.id,
-        product_id: it.productId,
-        product_name: it.productName,
-        unit_price: it.unitPrice,
-        unit_cost: it.unitCost,
-        system_qty: it.systemQty,
-        delta_or_counted_qty: it.deltaOrCountedQty,
-      }))
-    );
+export async function syncAdjustmentUpsert(
+  orgId: string,
+  a: StockAdjustment,
+  skipOutboxOnFail = false
+): Promise<{ ok: boolean; retryable?: boolean; error?: string }> {
+  if (!supabase) return { ok: true };
+  try {
+    const brId = await resolveBranchId(orgId, a.branch);
+    if (!brId) {
+      if (!skipOutboxOnFail) {
+        await enqueueMutation({
+          orgId,
+          operation: 'upsert_adjustment',
+          label: `Ajuste #${a.number}`,
+          entityId: a.id,
+          payload: { adjustment: a },
+        });
+      }
+      return { ok: false, retryable: true, error: 'Sucursal no resuelta todavía' };
+    }
+    const { error } = await supabase.from('stock_adjustments').upsert({
+      id: a.id,
+      organization_id: orgId,
+      number: a.number,
+      kind: a.kind,
+      branch_id: brId,
+      reason: a.reason,
+      status: a.status,
+      user_name: a.user,
+      notes: a.notes ?? null,
+      history: a.history,
+    });
+    if (error) {
+      if (!skipOutboxOnFail) {
+        await enqueueMutation({
+          orgId,
+          operation: 'upsert_adjustment',
+          label: `Ajuste #${a.number}`,
+          entityId: a.id,
+          payload: { adjustment: a },
+        });
+      }
+      return { ok: false, retryable: isRetryableSupabaseError(error), error: error.message };
+    }
+    await supabase.from('stock_adjustment_items').delete().eq('adjustment_id', a.id);
+    const validItems = a.items.filter((it) => isUuid(it.productId));
+    if (validItems.length > 0) {
+      await supabase.from('stock_adjustment_items').insert(
+        validItems.map((it) => ({
+          adjustment_id: a.id,
+          product_id: it.productId,
+          product_name: it.productName,
+          unit_price: it.unitPrice,
+          unit_cost: it.unitCost,
+          system_qty: it.systemQty,
+          delta_or_counted_qty: it.deltaOrCountedQty,
+        }))
+      );
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Error de red guardando ajuste';
+    if (!skipOutboxOnFail) {
+      await enqueueMutation({
+        orgId,
+        operation: 'upsert_adjustment',
+        label: `Ajuste #${a.number}`,
+        entityId: a.id,
+        payload: { adjustment: a },
+      });
+    }
+    return { ok: false, retryable: true, error: msg };
   }
 }
 
@@ -2936,6 +3074,26 @@ export function ensureSyncExecutorsRegistered() {
   registerOutboxExecutor('delete_cash_register', async (item) => {
     const p = item.payload as { id: string };
     return syncCashRegisterDelete(item.orgId, p.id, true);
+  });
+
+  registerOutboxExecutor('upsert_adjustment', async (item) => {
+    const p = item.payload as { adjustment: StockAdjustment };
+    return syncAdjustmentUpsert(item.orgId, p.adjustment, true);
+  });
+
+  registerOutboxExecutor('upsert_transfer', async (item) => {
+    const p = item.payload as { transfer: StockTransfer };
+    return syncTransferUpsert(item.orgId, p.transfer, true);
+  });
+
+  registerOutboxExecutor('upsert_standalone_seller', async (item) => {
+    const p = item.payload as { seller: StandaloneSeller };
+    return syncStandaloneSellerUpsert(item.orgId, p.seller, true);
+  });
+
+  registerOutboxExecutor('delete_standalone_seller', async (item) => {
+    const p = item.payload as { id: string };
+    return syncStandaloneSellerDelete(item.orgId, p.id, true);
   });
 
   registerOutboxExecutor('adjust_stock', async (item) => {

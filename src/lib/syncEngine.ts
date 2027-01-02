@@ -614,6 +614,31 @@ export async function drainOutbox(): Promise<void> {
           continue;
         }
 
+        // Evitar cascada de errores FK (23503) y Head-of-Line blocking:
+        // si una venta/ajuste depende de un product_upsert o customer_upsert anterior aún pendiente/fallido,
+        // posponer solo este ítem dependiente y permitir que otros ítems independientes continúen.
+        if (item.operation === 'complete_pos_sale' || item.operation === 'adjust_stock') {
+          const blockingPrereq = currentItems.find(
+            (other) =>
+              other.id !== item.id &&
+              other.orgId === item.orgId &&
+              other.createdAt <= item.createdAt &&
+              (other.operation === 'product_upsert' || other.operation === 'customer_upsert')
+          );
+          if (blockingPrereq) {
+            item.lastError =
+              blockingPrereq.status === 'failed'
+                ? `En pausa (FK): corrige primero «${blockingPrereq.label}» para evitar error 23503.`
+                : `Esperando a que sincronice «${blockingPrereq.label}»…`;
+            item.nextRetryAt = Date.now() + 8_000;
+            earliestNextRetry = Math.min(earliestNextRetry, item.nextRetryAt);
+            await idbPutOutbox(item);
+            currentItems = currentItems.map((x) => (x.id === item.id ? { ...item } : x));
+            notifyListeners();
+            continue;
+          }
+        }
+
         item.status = 'syncing';
         await idbPutOutbox(item);
         currentItems = currentItems.map((x) => (x.id === item.id ? { ...item } : x));
@@ -769,10 +794,25 @@ export function getPendingOutboxCount(orgId?: string | null): number {
 }
 
 export async function dismissOutboxItem(id: string): Promise<void> {
+  const dismissed = currentItems.find((x) => x.id === id);
   await idbDeleteOutbox(id);
   currentItems = currentItems.filter((x) => x.id !== id);
   notifyListeners();
   broadcastUpdate('queue_changed');
+  if (dismissed && typeof window !== 'undefined') {
+    // Notificar a los stores locales para revertir estado optimista descartado (ventas, stock, etc.)
+    window.dispatchEvent(
+      new CustomEvent('puntualpos:outbox-dismissed', {
+        detail: {
+          id: dismissed.id,
+          orgId: dismissed.orgId,
+          operation: dismissed.operation,
+          entityId: dismissed.entityId,
+          label: dismissed.label,
+        },
+      })
+    );
+  }
 }
 
 export function isRetryableSupabaseError(error: { message?: string; code?: string; status?: number } | null | undefined): boolean {
