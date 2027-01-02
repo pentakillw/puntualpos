@@ -19,6 +19,7 @@ import {
   Truck,
   UserCheck,
   UserPlus,
+  Wallet,
   X,
 } from 'lucide-react';
 import type { PosCustomer, PosTicketTab } from '../../data/posData';
@@ -26,7 +27,7 @@ import { SAT_TAX_REGIMES, useBusiness, type SaleDeliveryStatus, type SalePayment
 import { openPrintableDocument, openThermalTicketDocument } from '../../data/inventoryStore';
 import { buildConfiguredTicketHtml, usePreferences } from '../../data/preferencesStore';
 
-type PaymentMethod = 'efectivo' | 'debito' | 'credito' | 'transferencia' | 'fiado' | 'mixto';
+type PaymentMethod = 'efectivo' | 'debito' | 'credito' | 'transferencia' | 'fiado' | 'mixto' | 'custom';
 type OrderPaymentMode = 'contra_entrega' | 'asignar_deuda' | 'cobrar_ahora';
 
 export interface PosCompletedSaleSummary {
@@ -103,6 +104,20 @@ export function PosCheckoutModal({
 
   // Venta states
   const [method, setMethod] = useState<PaymentMethod>('efectivo');
+  const [selectedCustomMethod, setSelectedCustomMethod] = useState<string>('');
+  const customPaymentMethods = paymentMethods.filter((pm) => {
+    if (!pm.enabled) return false;
+    const lower = pm.name.toLowerCase();
+    return (
+      !lower.includes('efectivo') &&
+      !lower.includes('débito') &&
+      !lower.includes('debito') &&
+      !lower.includes('crédito') &&
+      !lower.includes('credito') &&
+      !lower.includes('transferencia') &&
+      !lower.includes('monedero')
+    );
+  });
   const [cashTendered, setCashTendered] = useState<string>(total.toFixed(2));
   const [useWalletBalance, setUseWalletBalance] = useState(false);
   const [wantsInvoice, setWantsInvoice] = useState(false);
@@ -317,6 +332,7 @@ export function PosCheckoutModal({
     transferencia: 'Transferencia SPEI',
     fiado: 'A Crédito',
     mixto: 'Pago Mixto',
+    custom: selectedCustomMethod || 'Método personalizado',
   };
 
   const handlePrintTicket = (info: PosCompletedSaleSummary & { saleNumber?: number; saleId?: string }, asPdf = false) => {
@@ -1138,7 +1154,10 @@ export function PosCheckoutModal({
                         <button
                           key={m.id}
                           type="button"
-                          onClick={() => setMethod(m.id)}
+                          onClick={() => {
+                            setMethod(m.id);
+                            setSelectedCustomMethod('');
+                          }}
                           className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
                             active
                               ? 'bg-carbon-950 text-white border-carbon-950 shadow-xs'
@@ -1150,6 +1169,27 @@ export function PosCheckoutModal({
                         </button>
                       );
                     })}
+                  {customPaymentMethods.map((pm) => {
+                    const active = method === 'custom' && selectedCustomMethod === pm.name;
+                    return (
+                      <button
+                        key={pm.id}
+                        type="button"
+                        onClick={() => {
+                          setMethod('custom');
+                          setSelectedCustomMethod(pm.name);
+                        }}
+                        className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                          active
+                            ? 'bg-carbon-950 text-white border-carbon-950 shadow-xs'
+                            : 'bg-white text-carbon-700 border-carbon-200 hover:border-emerald-400'
+                        }`}
+                      >
+                        <Wallet className={`h-4 w-4 shrink-0 ${active ? 'text-emerald-400' : 'text-carbon-400'}`} />
+                        <span className="truncate">{pm.name}</span>
+                      </button>
+                    );
+                  })}
                 </div>
                 {clip.connected && (method === 'debito' || method === 'credito') && (
                   <div className="mt-3 rounded-xl bg-orange-50 border border-orange-200 px-3.5 py-2 text-xs text-orange-900 flex items-center justify-between">
@@ -1201,17 +1241,21 @@ export function PosCheckoutModal({
                     </div>
                   )}
 
-                  {(method === 'debito' || method === 'credito' || method === 'transferencia') && (
+                  {(method === 'debito' || method === 'credito' || method === 'transferencia' || method === 'custom') && (
                     <div className="rounded-xl bg-carbon-50 border border-carbon-200 p-5 space-y-2">
                       <p className="text-sm font-bold text-carbon-950">
                         {method === 'transferencia'
                           ? 'Transferencia bancaria SPEI'
-                          : `Terminal bancaria · ${methodLabels[method]}`}
+                          : method === 'custom'
+                            ? `Método personalizado · ${selectedCustomMethod}`
+                            : `Terminal bancaria · ${methodLabels[method]}`}
                       </p>
                       <p className="text-xs text-carbon-600 leading-relaxed">
                         {method === 'transferencia'
                           ? 'Verifica el comprobante de depósito antes de confirmar. El pago se concilia automáticamente en tu corte de caja.'
-                          : `Monto exacto de $${total.toFixed(2)} MXN listo para enviar a tu terminal vinculada sin captura manual.`}
+                          : method === 'custom'
+                            ? `Se registrará el cobro exacto de $${netPayableTotal.toFixed(2)} MXN bajo «${selectedCustomMethod}» y se incluirá automáticamente en tu Corte de Caja.`
+                            : `Monto exacto de $${netPayableTotal.toFixed(2)} MXN listo para enviar a tu terminal vinculada sin captura manual.`}
                       </p>
                     </div>
                   )}

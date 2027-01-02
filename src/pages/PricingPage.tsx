@@ -3,100 +3,21 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, Building2, Check, Factory, Landmark, Palette, ShoppingBag } from 'lucide-react';
 import { Navbar } from '../components/landing/Navbar';
 import { Footer } from '../components/landing/Footer';
+import { PUNTUAL_ADDONS, PUNTUAL_PLANS } from '../data/plansCatalog';
 
-const managementPlans = [
-  {
-    name: 'Inicial',
-    desc: 'Para emprendedores y tiendas de una caja que inician su control digital.',
-    monthly: 399,
-    annual: 299,
-    featured: false,
-    features: [
-      'Usuarios ilimitados en 1 caja',
-      'Productos y ventas ilimitadas',
-      'Punto de venta con modo offline',
-      'Control de existencias y tickets',
-      'Recargas y pago de servicios',
-      '5 facturas CFDI 4.0 al mes',
-    ],
-  },
-  {
-    name: 'Esencial',
-    desc: 'El estándar para comercios con catálogo en línea, créditos y compras.',
-    monthly: 649,
-    annual: 489,
-    featured: false,
-    features: [
-      'Todo lo de Inicial +',
-      'Cortes de caja ciegos y compras',
-      'Catálogo en línea sincronizado',
-      'Ventas a crédito y múltiples listas de precios',
-      '25 facturas CFDI 4.0 al mes',
-      'Reportes de rentabilidad por producto',
-    ],
-  },
-  {
-    name: 'Avanzado',
-    desc: 'Ideal para negocios con varias sucursales, promociones o gastronomía.',
-    monthly: 1090,
-    annual: 790,
-    featured: true,
-    features: [
-      'Todo lo de Esencial +',
-      'Multi-sucursal, traspasos y almacenes',
-      'Modo Gastronomía (Mesas + Monitor KDS)',
-      'Kits, apartados, promociones y monedero',
-      '60 facturas CFDI 4.0 al mes',
-      'Soporte prioritario por WhatsApp',
-    ],
-  },
-  {
-    name: 'Pro',
-    desc: 'Operación completa con facturación ilimitada y control financiero total.',
-    monthly: 1690,
-    annual: 1290,
-    featured: false,
-    features: [
-      'Todo lo de Avanzado +',
-      'Facturas CFDI 4.0 ilimitadas + autofactura QR',
-      'Almacenes ilimitados y cuentas por pagar',
-      'Comisiones por vendedor y crédito personalizado',
-      'Abono múltiple a deudas y reportes ejecutivos',
-      'Ejecutivo de incorporación dedicado',
-    ],
-  },
-];
+const managementPlans = PUNTUAL_PLANS;
 
-const addons = [
-  {
-    icon: Factory,
-    name: 'Módulo de Fabricación',
-    desc: 'Fórmulas, órdenes de producción y descuento automático de materias primas.',
-    monthly: 249,
-    annual: 189,
-  },
-  {
-    icon: ShoppingBag,
-    name: 'Catálogo Mayorista B2B',
-    desc: 'Listas de precios privadas y pedidos al mayoreo con experiencia dedicada.',
-    monthly: 249,
-    annual: 189,
-  },
-  {
-    icon: Landmark,
-    name: 'Conciliación Bancaria',
-    desc: 'Cruza tus movimientos bancarios contra ventas y cortes de caja automáticamente.',
-    monthly: 149,
-    annual: 109,
-  },
-  {
-    icon: Palette,
-    name: 'Marca Blanca',
-    desc: 'Oculta el logotipo de PuntualPOS en tickets digitales, correos y tienda web.',
-    monthly: 149,
-    annual: 109,
-  },
-];
+const ADDON_ICONS = {
+  fabricacion: Factory,
+  mayorista_b2b: ShoppingBag,
+  conciliacion_bancaria: Landmark,
+  marca_blanca: Palette,
+} as const;
+
+const addons = PUNTUAL_ADDONS.map((a) => ({
+  ...a,
+  icon: ADDON_ICONS[a.id],
+}));
 
 export default function PricingPage() {
   const [suite, setSuite] = useState<'gestion' | 'facturacion'>('gestion');

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { PUNTUAL_ADDONS, resolvePlanDisplayName } from '../../data/plansCatalog';
 import {
   AlertTriangle,
   Banknote,
@@ -1936,13 +1937,6 @@ export function SubscriptionPrefsView() {
   const daysLeft = endDateRaw
     ? Math.max(0, Math.ceil((new Date(endDateRaw).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
     : 14;
-  const planNames: Record<string, string> = {
-    trial: 'Prueba gratuita',
-    emprendedor: 'Plan Emprendedor',
-    crecimiento: 'Plan Crecimiento',
-    empresarial: 'Plan Empresarial',
-    personalizado: 'Plan Personalizado',
-  };
   const statusLabel =
     statusKey === 'trialing'
       ? 'Prueba gratuita activa'
@@ -1954,7 +1948,7 @@ export function SubscriptionPrefsView() {
   const headline =
     statusKey === 'trialing'
       ? `Te quedan ${daysLeft} día(s) de prueba`
-      : `${planNames[planKey] || planKey}${subscription?.amount_mxn ? ` · ${formatMXN(subscription.amount_mxn)}/${subscription.billing_cycle === 'anual' ? 'año' : 'mes'}` : ''}`;
+      : `${resolvePlanDisplayName(planKey)}${subscription?.amount_mxn ? ` · ${formatMXN(subscription.amount_mxn)}/${subscription.billing_cycle === 'anual' ? 'año' : 'mes'}` : ''}`;
   const progressPct =
     statusKey === 'trialing'
       ? Math.min(100, Math.max(8, Math.round(((14 - Math.min(14, daysLeft)) / 14) * 100)))
@@ -2001,24 +1995,17 @@ export function SubscriptionPrefsView() {
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div className="rounded-2xl bg-white border border-carbon-200/80 p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <h4 className="text-sm font-bold text-carbon-900">Complemento Marca Blanca</h4>
-            <span className="text-xs font-bold text-emerald-700">$129/mes</span>
+        {PUNTUAL_ADDONS.map((addon) => (
+          <div key={addon.id} className="rounded-2xl bg-white border border-carbon-200/80 p-5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-sm font-bold text-carbon-900">{addon.name}</h4>
+              <span className="text-xs font-bold text-emerald-700 shrink-0">
+                ${addon.monthly}/mes · ${addon.annual}/mes anual
+              </span>
+            </div>
+            <p className="text-xs text-carbon-500">{addon.desc}</p>
           </div>
-          <p className="text-xs text-carbon-500">
-            Oculta la marca de PuntualPOS en tickets, facturas y portal de clientes.
-          </p>
-        </div>
-        <div className="rounded-2xl bg-white border border-carbon-200/80 p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <h4 className="text-sm font-bold text-carbon-900">Complemento de Fabricación</h4>
-            <span className="text-xs font-bold text-emerald-700">$259/mes</span>
-          </div>
-          <p className="text-xs text-carbon-500">
-            Crea recetas de insumos, órdenes de producción y control automático de inventario.
-          </p>
-        </div>
+        ))}
       </div>
     </div>
   );

@@ -47,13 +47,24 @@ import { usePreferences, useTenantBranches, type CustomerPreferences, type Gener
 import { ConfirmModal, ProductAvatar, ResponsiveModal } from '../inventory/ui';
 import { CustomerFormModal } from '../sales/CustomerFormModal';
 
+import { useAuth } from '../../data/authStore';
+import { supabase } from '../../lib/supabase';
+
 export type InvoicesTab = 'emitidas' | 'globales' | 'csd';
 
-function downloadInvoiceXml(inv: InvoiceRecord) {
+function downloadInvoiceXml(inv: InvoiceRecord & { xmlContent?: string; xmlUrl?: string }) {
+  // Si el PAC devolvió una URL oficial de XML o el XML timbrado real, usarlo directamente
+  if (inv.xmlUrl) {
+    window.open(inv.xmlUrl, '_blank', 'noopener,noreferrer');
+    return;
+  }
   const emitterName =
     (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('puntual_business_name') : null) ||
     'MI NEGOCIO';
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+  const xml =
+    inv.xmlContent && inv.xmlContent.includes('<cfdi:Comprobante')
+      ? inv.xmlContent
+      : `<?xml version="1.0" encoding="UTF-8"?>
 <cfdi:Comprobante Version="4.0" Folio="${inv.folio}" Fecha="${inv.date}" Total="${inv.total.toFixed(2)}" Moneda="MXN" TipoDeComprobante="I">
   <cfdi:Emisor Nombre="${emitterName.toUpperCase()}" RegimenFiscal="601" />
   <cfdi:Receptor Rfc="${inv.customerRfc}" Nombre="${inv.customerName}" UsoCFDI="${inv.cfdiUse.slice(0, 3)}" />
@@ -167,7 +178,24 @@ export function InvoicesModule({
   // Cliente sin RFC -> abre el MISMO CustomerFormModal en pestaña Datos de Facturación (Página 40)
   const [missingRfcCustomer, setMissingRfcCustomer] = useState<Customer | null>(null);
 
+  const { organizationId } = useAuth();
   const { branchList, defaultBranch } = useTenantBranches();
+  const [csdCerFile, setCsdCerFile] = useState<{ name: string; base64: string } | null>(null);
+  const [csdKeyFile, setCsdKeyFile] = useState<{ name: string; base64: string } | null>(null);
+  const [csdPassword, setCsdPassword] = useState('');
+  const [csdPacKey, setCsdPacKey] = useState('');
+  const [csdUploading, setCsdUploading] = useState(false);
+
+  const readFileAsBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const str = typeof reader.result === 'string' ? reader.result : '';
+        resolve(str.includes(',') ? str.split(',')[1] : str);
+      };
+      reader.onerror = () => reject(new Error('No se pudo leer el archivo'));
+      reader.readAsDataURL(file);
+    });
   // Facturas Globales
   const [globalBranch, setGlobalBranch] = useState<BranchName>(defaultBranch);
   const [periodDetailMonth, setPeriodDetailMonth] = useState<string | null>(null);
@@ -989,21 +1017,72 @@ export function InvoicesModule({
       {/* Modal Configurar Sellos CSD */}
       <ResponsiveModal
         open={Boolean(editingCsdBranch)}
-        onClose={() => setEditingCsdBranch(null)}
+        onClose={() => {
+          setEditingCsdBranch(null);
+          setCsdCerFile(null);
+          setCsdKeyFile(null);
+          setCsdPassword('');
+          setCsdPacKey('');
+        }}
         title={`Sellos CSD · ${editingCsdBranch || ''}`}
         maxWidth="max-w-md"
         footer={
           <button
             type="button"
-            onClick={() => {
+            disabled={csdUploading}
+            onClick={async () => {
               if (!editingCsdBranch) return;
-              updateBranchFiscalConfig(editingCsdBranch, { csdLoaded: true });
-              onNotify(`Certificados CSD guardados para ${editingCsdBranch}.`);
-              setEditingCsdBranch(null);
+              const cfg = branchFiscalConfigs.find((c) => c.branch === editingCsdBranch);
+              if (!cfg?.rfc?.trim() || cfg.rfc.trim().length < 12) {
+                onNotify('Ingresa un RFC emisor válido (12 o 13 caracteres).');
+                return;
+              }
+              if (csdCerFile && csdKeyFile && !csdPassword.trim()) {
+                onNotify('Ingresa la contraseña de la llave privada (.key).');
+                return;
+              }
+              setCsdUploading(true);
+              try {
+                if (supabase && organizationId && csdCerFile && csdKeyFile) {
+                  const { data, error } = await supabase.functions.invoke('stamp-cfdi', {
+                    body: {
+                      action: 'upload_csd',
+                      organizationId,
+                      branch: editingCsdBranch,
+                      rfc: cfg.rfc,
+                      razonSocial: cfg.razonSocial,
+                      taxRegime: cfg.taxRegime,
+                      postalCode: cfg.postalCode,
+                      cerFileName: csdCerFile.name,
+                      keyFileName: csdKeyFile.name,
+                      cerBase64: csdCerFile.base64,
+                      keyBase64: csdKeyFile.base64,
+                      password: csdPassword,
+                      pacApiKey: csdPacKey.trim() || undefined,
+                    },
+                  });
+                  if (error || !data?.ok) {
+                    onNotify(data?.error || error?.message || 'No se pudieron subir los sellos CSD al PAC.');
+                    return;
+                  }
+                  updateBranchFiscalConfig(editingCsdBranch, { csdLoaded: true });
+                  onNotify(data.message || `Certificados CSD subidos y guardados para ${editingCsdBranch}.`);
+                } else {
+                  updateBranchFiscalConfig(editingCsdBranch, { csdLoaded: Boolean(cfg.csdLoaded || (csdCerFile && csdKeyFile)) });
+                  onNotify(`Datos fiscales guardados para ${editingCsdBranch}.`);
+                }
+                setEditingCsdBranch(null);
+                setCsdCerFile(null);
+                setCsdKeyFile(null);
+                setCsdPassword('');
+                setCsdPacKey('');
+              } finally {
+                setCsdUploading(false);
+              }
             }}
-            className="px-4 py-2 rounded-xl bg-carbon-950 text-white text-xs font-bold hover:bg-emerald-600 cursor-pointer"
+            className="px-4 py-2 rounded-xl bg-carbon-950 text-white text-xs font-bold hover:bg-emerald-600 disabled:opacity-50 cursor-pointer"
           >
-            Guardar Sellos CSD
+            {csdUploading ? 'Subiendo al PAC…' : 'Guardar y Subir Sellos CSD'}
           </button>
         }
       >
@@ -1055,8 +1134,61 @@ export function InvoicesModule({
                     className="w-full rounded-xl border border-carbon-200 px-3 py-2 font-mono"
                   />
                 </div>
-                <div className="p-3.5 rounded-xl border-2 border-dashed border-carbon-200 text-center text-emerald-700 font-semibold">
-                  <Upload className="h-4 w-4 mx-auto mb-1" /> Archivos .CER y .KEY listos para cargar
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <label className="p-3 rounded-xl border-2 border-dashed border-carbon-200 hover:border-emerald-400 text-center cursor-pointer transition-colors">
+                    <Upload className="h-4 w-4 mx-auto mb-1 text-emerald-600" />
+                    <span className="block font-semibold text-carbon-800 truncate">
+                      {csdCerFile ? csdCerFile.name : 'Certificado (.cer)'}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".cer"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const base64 = await readFileAsBase64(file);
+                        setCsdCerFile({ name: file.name, base64 });
+                      }}
+                    />
+                  </label>
+                  <label className="p-3 rounded-xl border-2 border-dashed border-carbon-200 hover:border-emerald-400 text-center cursor-pointer transition-colors">
+                    <Upload className="h-4 w-4 mx-auto mb-1 text-emerald-600" />
+                    <span className="block font-semibold text-carbon-800 truncate">
+                      {csdKeyFile ? csdKeyFile.name : 'Llave privada (.key)'}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".key"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const base64 = await readFileAsBase64(file);
+                        setCsdKeyFile({ name: file.name, base64 });
+                      }}
+                    />
+                  </label>
+                </div>
+                <div>
+                  <label className="block font-semibold text-carbon-700 mb-1">Contraseña de la llave privada (.key)</label>
+                  <input
+                    type="password"
+                    value={csdPassword}
+                    onChange={(e) => setCsdPassword(e.target.value)}
+                    placeholder="Contraseña del CSD (se envía cifrada al PAC, nunca se guarda en texto plano)"
+                    className="w-full rounded-xl border border-carbon-200 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-carbon-700 mb-1">API Key PAC por sucursal (opcional)</label>
+                  <input
+                    type="password"
+                    value={csdPacKey}
+                    onChange={(e) => setCsdPacKey(e.target.value)}
+                    placeholder="sk_live_... (dejar vacío para usar la clave global)"
+                    className="w-full rounded-xl border border-carbon-200 px-3 py-2 font-mono"
+                  />
                 </div>
               </div>
             );

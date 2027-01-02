@@ -39,7 +39,18 @@ import {
 } from '../data/businessStore';
 import { ProductAvatar, ResponsiveModal } from '../components/inventory/ui';
 import { buildConfiguredTicketHtml, usePreferences } from '../data/preferencesStore';
-import { isUuid, newUuid, rpcGetClientPortal, rpcNotifyPortalPayment } from '../lib/supabaseSync';
+import {
+  invokePortalSelfInvoice,
+  isUuid,
+  newUuid,
+  rpcClientPortalAuthenticate,
+  rpcClientPortalSetupPassword,
+  rpcGetClientPortal,
+  rpcGetClientPortalMeta,
+  rpcGetPublicSaleForInvoice,
+  rpcNotifyPortalPayment,
+} from '../lib/supabaseSync';
+import { uploadPublicAsset } from '../lib/supabaseStorage';
 import {
   buildPortalInviteMailto,
   buildPortalSetupUrl,
@@ -64,7 +75,6 @@ export default function ClientPortalPage() {
     invoices,
     bankTransferInfo,
     catalogConfig,
-    registerSalePayment,
     addCustomer,
     updateCustomer,
     updateSale,
@@ -73,6 +83,7 @@ export default function ClientPortalPage() {
   const { general, tickets, whatsappConfig } = usePreferences();
 
   const localCustomer = customers.find((c) => c.id === customerId);
+  const [remoteHasPassword, setRemoteHasPassword] = useState<boolean>(false);
   const [remotePortal, setRemotePortal] = useState<{
     organization: Record<string, any>;
     customer: Customer;
@@ -83,100 +94,117 @@ export default function ClientPortalPage() {
     Boolean(!localCustomer && customerId && isUuid(customerId))
   );
 
+  const hydrateRemotePortalFromPayload = useCallback((res: Record<string, any>) => {
+    if (!res?.found || !res.customer || !res.organization) return;
+    const c = res.customer;
+    setRemoteHasPassword(Boolean(res.hasPassword || c.hasPassword || (res.sales && res.sales.length >= 0 && res.authenticated)));
+    setRemotePortal({
+      organization: res.organization,
+      customer: {
+        id: c.id,
+        firstName: c.firstName || 'Cliente',
+        lastName: c.lastName || '',
+        phone: c.phone || '',
+        email: c.email || '',
+        walletEnabled: Boolean(c.walletEnabled),
+        walletBalance: Number(c.walletBalance) || 0,
+        creditLimit: c.creditLimit != null ? Number(c.creditLimit) : undefined,
+        billing: c.billing || undefined,
+        createdAt: new Date().toISOString(),
+      },
+      sales: (res.sales ?? []).map((s: Record<string, any>) => ({
+        id: s.id,
+        number: Number(s.number) || 0,
+        folio: s.folio || undefined,
+        branch: 'Sucursal Centro',
+        date: s.date,
+        customerId: c.id,
+        customerName: `${c.firstName || ''} ${c.lastName || ''}`.trim(),
+        paymentStatus: s.paymentStatus || 'pagada',
+        deliveryStatus: s.deliveryStatus || 'entregada',
+        deliveryMethod: s.deliveryMethod || undefined,
+        deliveryAddress: s.deliveryAddress || undefined,
+        channel: s.channel || 'Punto de Venta',
+        cashier: '',
+        paymentMethod: s.paymentMethod || 'Efectivo',
+        invoiceId: s.invoiceId || undefined,
+        items: Array.isArray(s.items)
+          ? s.items.map((it: Record<string, any>) => ({
+              productId: it.productId || '',
+              productName: it.productName || 'Producto',
+              quantity: Number(it.quantity) || 1,
+              unitPrice: Number(it.unitPrice) || 0,
+              unitCost: Number(it.unitCost) || 0,
+            }))
+          : [],
+        subtotal: s.subtotal != null ? Number(s.subtotal) : Number(s.total) || 0,
+        discount: Number(s.discount) || 0,
+        total: Number(s.total) || 0,
+        paidAmount: Number(s.paidAmount) || 0,
+        payments: Array.isArray(s.payments)
+          ? s.payments.map((p: Record<string, any>) => ({
+              id: p.id || `sp-${Math.random()}`,
+              date: p.date || s.date,
+              amount: Number(p.amount) || 0,
+              method: p.method || 'Efectivo',
+              register: p.register || 'Caja Principal',
+              proofFileName: p.proofFileName || undefined,
+              fromPortal: Boolean(p.fromPortal),
+            }))
+          : [],
+        notes: s.notes || undefined,
+        history: Array.isArray(s.history) ? s.history : [],
+      })),
+      quotes: (res.quotes ?? []).map((q: Record<string, any>) => ({
+        id: q.id,
+        number: Number(q.number) || 0,
+        branch: 'Sucursal Centro',
+        createdAt: q.createdAt,
+        validFrom: q.createdAt?.slice(0, 10) || '',
+        validUntil: q.validUntil || undefined,
+        createdBy: '',
+        customerId: c.id,
+        status: q.status || 'abierta',
+        items: Array.isArray(q.items)
+          ? q.items.map((it: Record<string, any>) => ({
+              productId: it.productId || '',
+              productName: it.productName || 'Producto',
+              quantity: Number(it.quantity) || 1,
+              unitPrice: Number(it.unitPrice) || 0,
+              unitCost: Number(it.unitCost) || 0,
+            }))
+          : [],
+        subtotal: q.subtotal != null ? Number(q.subtotal) : Number(q.total) || 0,
+        discount: Number(q.discount) || 0,
+        total: Number(q.total) || 0,
+        history: Array.isArray(q.history) ? q.history : [],
+      })),
+    });
+  }, []);
+
   const fetchRemotePortal = useCallback(async (showSpinner = false) => {
     if (localCustomer || !customerId || !isUuid(customerId)) {
       setLoadingRemote(false);
       return;
     }
     if (showSpinner) setLoadingRemote(true);
+    // Seguridad: antes de autenticar, solo consultar metadatos públicos (sin ventas, cotizaciones ni saldos)
+    const isAuthed = isPortalSessionAuthenticated(customerId);
+    if (!isAuthed) {
+      const meta = await rpcGetClientPortalMeta(customerId);
+      if (meta?.found) {
+        setRemoteHasPassword(Boolean(meta.hasPassword || meta.customer?.hasPassword));
+        hydrateRemotePortalFromPayload({ ...meta, sales: [], quotes: [] });
+      }
+      setLoadingRemote(false);
+      return;
+    }
     const res = await rpcGetClientPortal(customerId);
-    if (res?.found && res.customer && res.organization) {
-      const c = res.customer;
-      setRemotePortal({
-        organization: res.organization,
-        customer: {
-          id: c.id,
-          firstName: c.firstName || 'Cliente',
-          lastName: c.lastName || '',
-          phone: c.phone || '',
-          email: c.email || '',
-          walletEnabled: Boolean(c.walletEnabled),
-          walletBalance: Number(c.walletBalance) || 0,
-          creditLimit: c.creditLimit != null ? Number(c.creditLimit) : undefined,
-          billing: c.billing || undefined,
-          createdAt: new Date().toISOString(),
-        },
-        sales: (res.sales ?? []).map((s: Record<string, any>) => ({
-          id: s.id,
-          number: Number(s.number) || 0,
-          folio: s.folio || undefined,
-          branch: 'Sucursal Centro',
-          date: s.date,
-          customerId: c.id,
-          customerName: `${c.firstName || ''} ${c.lastName || ''}`.trim(),
-          paymentStatus: s.paymentStatus || 'pagada',
-          deliveryStatus: s.deliveryStatus || 'entregada',
-          deliveryMethod: s.deliveryMethod || undefined,
-          deliveryAddress: s.deliveryAddress || undefined,
-          channel: s.channel || 'Punto de Venta',
-          cashier: '',
-          paymentMethod: s.paymentMethod || 'Efectivo',
-          invoiceId: s.invoiceId || undefined,
-          items: Array.isArray(s.items)
-            ? s.items.map((it: Record<string, any>) => ({
-                productId: it.productId || '',
-                productName: it.productName || 'Producto',
-                quantity: Number(it.quantity) || 1,
-                unitPrice: Number(it.unitPrice) || 0,
-                unitCost: Number(it.unitCost) || 0,
-              }))
-            : [],
-          subtotal: s.subtotal != null ? Number(s.subtotal) : Number(s.total) || 0,
-          discount: Number(s.discount) || 0,
-          total: Number(s.total) || 0,
-          paidAmount: Number(s.paidAmount) || 0,
-          payments: Array.isArray(s.payments)
-            ? s.payments.map((p: Record<string, any>) => ({
-                id: p.id || `sp-${Math.random()}`,
-                date: p.date || s.date,
-                amount: Number(p.amount) || 0,
-                method: p.method || 'Efectivo',
-                register: p.register || 'Caja Principal',
-                proofFileName: p.proofFileName || undefined,
-                fromPortal: Boolean(p.fromPortal),
-              }))
-            : [],
-          notes: s.notes || undefined,
-          history: Array.isArray(s.history) ? s.history : [],
-        })),
-        quotes: (res.quotes ?? []).map((q: Record<string, any>) => ({
-          id: q.id,
-          number: Number(q.number) || 0,
-          branch: 'Sucursal Centro',
-          createdAt: q.createdAt,
-          validFrom: q.createdAt?.slice(0, 10) || '',
-          validUntil: q.validUntil || undefined,
-          createdBy: '',
-          customerId: c.id,
-          status: q.status || 'abierta',
-          items: Array.isArray(q.items)
-            ? q.items.map((it: Record<string, any>) => ({
-                productId: it.productId || '',
-                productName: it.productName || 'Producto',
-                quantity: Number(it.quantity) || 1,
-                unitPrice: Number(it.unitPrice) || 0,
-                unitCost: Number(it.unitCost) || 0,
-              }))
-            : [],
-          subtotal: q.subtotal != null ? Number(q.subtotal) : Number(q.total) || 0,
-          discount: Number(q.discount) || 0,
-          total: Number(q.total) || 0,
-          history: Array.isArray(q.history) ? q.history : [],
-        })),
-      });
+    if (res?.found) {
+      hydrateRemotePortalFromPayload(res);
     }
     setLoadingRemote(false);
-  }, [customerId, localCustomer]);
+  }, [customerId, localCustomer, hydrateRemotePortalFromPayload]);
 
   // Carga inicial + actualización en vivo cada 8s (solo si la pestaña está visible)
   // y refresco inmediato al volver a la pestaña o recuperar internet
@@ -226,6 +254,10 @@ export default function ClientPortalPage() {
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [payAmount, setPayAmount] = useState('');
   const [proofName, setProofName] = useState('');
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [uploadingProof, setUploadingProof] = useState(false);
+  const [remotePublicSale, setRemotePublicSale] = useState<SaleRecord | null>(null);
+  const [loadingPublicSale, setLoadingPublicSale] = useState<boolean>(Boolean(saleId && isUuid(saleId)));
   const [notice, setNotice] = useState<string | null>(null);
   const [invoiceModalSale, setInvoiceModalSale] = useState<SaleRecord | null>(null);
   const [invRazonSocial, setInvRazonSocial] = useState('');
@@ -270,9 +302,58 @@ export default function ClientPortalPage() {
     }
   }, [customer?.id, customer?.email]);
 
+  useEffect(() => {
+    if (!saleId || !isUuid(saleId) || sales.some((s) => s.id === saleId)) {
+      setLoadingPublicSale(false);
+      return;
+    }
+    let active = true;
+    setLoadingPublicSale(true);
+    void rpcGetPublicSaleForInvoice(saleId).then((res) => {
+      if (!active) return;
+      if (res?.found && res.sale) {
+        const s = res.sale;
+        setRemotePublicSale({
+          id: s.id,
+          number: Number(s.number) || 0,
+          folio: s.folio || undefined,
+          branch: 'Sucursal Centro',
+          date: s.date || new Date().toISOString(),
+          customerId: s.customerId || undefined,
+          customerName: s.customerName || 'Público en General',
+          paymentStatus: 'pagada',
+          deliveryStatus: 'entregada',
+          channel: 'Punto de Venta',
+          cashier: '',
+          paymentMethod: s.paymentMethod || 'Efectivo',
+          invoiceId: s.invoiceId || undefined,
+          items: Array.isArray(s.items) ? s.items : [],
+          subtotal: Number(s.subtotal ?? s.total) || 0,
+          discount: Number(s.discount) || 0,
+          total: Number(s.total) || 0,
+          paidAmount: Number(s.total) || 0,
+          payments: [],
+          history: [],
+        });
+      }
+      setLoadingPublicSale(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [saleId, sales]);
+
   // ===== MODO A: /portal/venta/:saleId — Registro + Autofactura de venta sin cliente =====
   if (saleId) {
-    const targetSale = sales.find((s) => s.id === saleId);
+    if (loadingPublicSale) {
+      return (
+        <div className="min-h-screen bg-canvas flex flex-col items-center justify-center gap-3 text-carbon-600">
+          <Loader2 className="h-7 w-7 animate-spin text-emerald-600" />
+          <p className="text-xs font-semibold">Buscando tu ticket de compra…</p>
+        </div>
+      );
+    }
+    const targetSale = sales.find((s) => s.id === saleId) ?? remotePublicSale;
     if (!targetSale) {
       return (
         <div className="min-h-screen bg-canvas flex flex-col items-center justify-center p-6 text-center">
@@ -378,19 +459,40 @@ export default function ClientPortalPage() {
         );
 
         if (regWantsInvoice && !targetSale.invoiceId) {
-          emitInvoice({
-            date: new Date().toISOString(),
-            branch: targetSale.branch,
-            customerId: created.id,
-            customerName: regRazonSocial.trim().toUpperCase(),
-            customerRfc: regRfc.trim().toUpperCase(),
-            type: 'Individual',
-            saleIds: [targetSale.id],
-            cfdiUse: regCfdiUse,
-            paymentMethod: targetSale.paymentMethod || 'Efectivo',
-            status: 'Timbrada',
-            total: targetSale.total,
-          });
+          if (remotePublicSale && isUuid(targetSale.id)) {
+            const stampRes = await invokePortalSelfInvoice({
+              saleId: targetSale.id,
+              customer: {
+                firstName: regFirstName.trim(),
+                lastName: regLastName.trim(),
+                email: cleanEmail,
+                phone: regPhone.trim(),
+                razonSocial: regRazonSocial.trim().toUpperCase(),
+                rfc: regRfc.trim().toUpperCase(),
+                postalCode: regPostalCode.trim(),
+                taxRegime: regTaxRegime,
+                cfdiUse: regCfdiUse,
+              },
+            });
+            if (!stampRes.ok) {
+              setRegError(stampRes.error || 'No se pudo timbrar tu factura CFDI 4.0.');
+              return;
+            }
+          } else {
+            emitInvoice({
+              date: new Date().toISOString(),
+              branch: targetSale.branch,
+              customerId: created.id,
+              customerName: regRazonSocial.trim().toUpperCase(),
+              customerRfc: regRfc.trim().toUpperCase(),
+              type: 'Individual',
+              saleIds: [targetSale.id],
+              cfdiUse: regCfdiUse,
+              paymentMethod: targetSale.paymentMethod || 'Efectivo',
+              status: 'Timbrada',
+              total: targetSale.total,
+            });
+          }
         }
 
         navigate(`/portal/${created.id}`, { replace: true });
@@ -637,10 +739,11 @@ export default function ClientPortalPage() {
   // ===== MODO B: Gate de Login / Configuración de Contraseña del Portal Privado =====
   const storedCreds = loadLocalPortalCreds(customer.id);
   const existingPasswordHash = customer.portalPasswordHash || storedCreds?.passwordHash;
+  const hasAnyPassword = remoteHasPassword || Boolean(existingPasswordHash);
   const expectedSetupToken = customer.portalSetupToken || storedCreds?.setupToken;
   const isSetupFlow =
     Boolean(setupTokenParam && (!expectedSetupToken || setupTokenParam === expectedSetupToken)) ||
-    !existingPasswordHash;
+    !hasAnyPassword;
 
   if (!portalAuthed) {
     const handlePortalAuthSubmit = async (e: React.FormEvent) => {
@@ -664,6 +767,27 @@ export default function ClientPortalPage() {
         setAuthBusy(true);
         try {
           const hash = await hashPortalPassword(authPassword, cleanEmail);
+          // 1. Persistir contraseña en servidor (Postgres) si es portal remoto
+          if (!localCustomer && isUuid(customer.id)) {
+            const setupRes = await rpcClientPortalSetupPassword({
+              portalToken: customer.id,
+              email: cleanEmail,
+              passwordHash: hash,
+              setupToken: setupTokenParam || undefined,
+            });
+            if (!setupRes.ok && !setupRes.fallbackLocal) {
+              setAuthError(setupRes.error || 'No se pudo configurar la contraseña en el servidor.');
+              return;
+            }
+            const authRes = await rpcClientPortalAuthenticate({
+              portalToken: customer.id,
+              email: cleanEmail,
+              passwordHash: hash,
+            });
+            if (authRes.authenticated) {
+              hydrateRemotePortalFromPayload(authRes);
+            }
+          }
           saveLocalPortalCreds({
             customerId: customer.id,
             email: cleanEmail,
@@ -679,13 +803,16 @@ export default function ClientPortalPage() {
           }
           setPortalSessionAuthenticated(customer.id, cleanEmail);
           setPortalAuthed(true);
+          if (!localCustomer && isUuid(customer.id)) {
+            void fetchRemotePortal(false);
+          }
         } finally {
           setAuthBusy(false);
         }
         return;
       }
 
-      // Login normal con contraseña
+      // Login normal con contraseña (verificación autoritativa en servidor)
       if (!authPassword) {
         setAuthError('Ingresa tu contraseña.');
         return;
@@ -697,6 +824,23 @@ export default function ClientPortalPage() {
       setAuthBusy(true);
       try {
         const hash = await hashPortalPassword(authPassword, cleanEmail);
+        if (!localCustomer && isUuid(customer.id)) {
+          const authRes = await rpcClientPortalAuthenticate({
+            portalToken: customer.id,
+            email: cleanEmail,
+            passwordHash: hash,
+          });
+          if (!authRes.fallbackLocal) {
+            if (!authRes.authenticated) {
+              setAuthError(authRes.error || 'Contraseña incorrecta. Verifica tus datos.');
+              return;
+            }
+            hydrateRemotePortalFromPayload(authRes);
+            setPortalSessionAuthenticated(customer.id, cleanEmail);
+            setPortalAuthed(true);
+            return;
+          }
+        }
         if (hash !== existingPasswordHash) {
           setAuthError('Contraseña incorrecta. Verifica tus datos o solicita un enlace de recuperación.');
           return;
@@ -867,38 +1011,51 @@ export default function ClientPortalPage() {
   const recommended = products.filter((p) => p.showInCatalog && p.type === 'producto').slice(0, 4);
 
   const handleNotifyPayment = async () => {
-    let remaining = round2(Math.min(totalDebt, Math.max(0.01, Number(payAmount) || 0)));
-    const totalNotified = remaining;
-    if (remotePortal && customerId && isUuid(customerId)) {
-      const res = await rpcNotifyPortalPayment({
-        portalToken: customerId,
-        amount: totalNotified,
-        proofFileName: proofName || undefined,
-        idempotencyKey: newUuid(),
-      });
-      if (!res.ok) {
-        setNotice(`No se pudo notificar tu pago: ${res.error || 'intenta de nuevo'}`);
+    const totalNotified = round2(Math.min(totalDebt, Math.max(0.01, Number(payAmount) || 0)));
+    setUploadingProof(true);
+    try {
+      let uploadedProofUrl: string | undefined;
+      if (proofFile) {
+        const up = await uploadPublicAsset(remotePortal?.organization?.id ?? null, 'proofs', proofFile);
+        if (up.ok && up.url) {
+          uploadedProofUrl = up.url;
+        }
+      }
+
+      if (remotePortal && customerId && isUuid(customerId)) {
+        const res = await rpcNotifyPortalPayment({
+          portalToken: customerId,
+          amount: totalNotified,
+          proofFileName: proofName || undefined,
+          proofUrl: uploadedProofUrl,
+          idempotencyKey: newUuid(),
+        });
+        if (!res.ok) {
+          setNotice(`No se pudo notificar tu pago: ${res.error || 'intenta de nuevo'}`);
+          return;
+        }
+        setPayModalOpen(false);
+        setPayAmount('');
+        setProofName('');
+        setProofFile(null);
+        setNotice(
+          `¡Comprobante enviado! Tu pago de ${formatMXN(totalNotified)} quedó en estado «Pendiente de validación». Se descontará de tu saldo en cuanto el negocio lo apruebe.`
+        );
+        void fetchRemotePortal(false);
         return;
       }
+
+      // Modo local: registrar comprobante como pendiente sin descontar deuda automáticamente
       setPayModalOpen(false);
       setPayAmount('');
       setProofName('');
-      setNotice(`¡Gracias! Notificamos tu pago de ${formatMXN(res.appliedTotal ?? totalNotified)} al negocio.`);
-      void fetchRemotePortal(false);
-      return;
+      setProofFile(null);
+      setNotice(
+        `¡Comprobante recibido! Tu notificación de pago por ${formatMXN(totalNotified)} quedó «Pendiente de validación» por el administrador.`
+      );
+    } finally {
+      setUploadingProof(false);
     }
-    for (const s of debtSales) {
-      if (remaining <= 0) break;
-      const saleDebt = round2(s.total - s.paidAmount);
-      if (saleDebt <= 0) continue;
-      const apply = round2(Math.min(saleDebt, remaining));
-      registerSalePayment(s.id, apply, 'Transferencia', 'Portal Cliente', true, proofName || undefined);
-      remaining = round2(remaining - apply);
-    }
-    setPayModalOpen(false);
-    setPayAmount('');
-    setProofName('');
-    setNotice(`¡Gracias! Notificamos tu pago de ${formatMXN(totalNotified)} al negocio.`);
   };
 
   return (
@@ -1472,11 +1629,11 @@ export default function ClientPortalPage() {
         footer={
           <button
             type="button"
-            disabled={(Number(payAmount) || 0) <= 0}
+            disabled={(Number(payAmount) || 0) <= 0 || uploadingProof}
             onClick={handleNotifyPayment}
             className="w-full py-2.5 rounded-xl bg-carbon-950 text-white text-xs font-bold hover:bg-emerald-600 disabled:opacity-40 cursor-pointer"
           >
-            Notificar Pago
+            {uploadingProof ? 'Subiendo comprobante…' : 'Enviar comprobante para validación'}
           </button>
         }
       >
@@ -1525,7 +1682,11 @@ export default function ClientPortalPage() {
               <input
                 type="file"
                 accept=".jpg,.jpeg,.png,.pdf"
-                onChange={(e) => setProofName(e.target.files?.[0]?.name || '')}
+                onChange={(e) => {
+                  const f = e.target.files?.[0] ?? null;
+                  setProofFile(f);
+                  setProofName(f?.name || '');
+                }}
                 className="hidden"
               />
             </label>

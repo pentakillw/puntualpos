@@ -392,20 +392,33 @@ export function CashAndBankingModule({
       ),
     [moneyMovements, activeBranchName, selectedRegisterName]
   );
+  const activeCutMethods = useMemo(() => {
+    const set = new Set<string>(CUT_METHODS);
+    paymentMethods.forEach((pm) => {
+      if (pm.enabled && !pm.name.toLowerCase().includes('a crédito')) {
+        set.add(pm.name);
+      }
+    });
+    openMovements.forEach((m) => {
+      if (m.method) set.add(m.method);
+    });
+    return Array.from(set);
+  }, [paymentMethods, openMovements]);
+
   const expectedByMethod = useMemo(() => {
     const map: Record<string, number> = {};
-    for (const m of CUT_METHODS) {
+    for (const m of activeCutMethods) {
       map[m] = round2(openMovements.filter((x) => x.method === m).reduce((s, x) => s + x.amount, 0));
     }
     return map;
-  }, [openMovements]);
-  const totalExpectedOpen = round2(CUT_METHODS.reduce((s, m) => s + (expectedByMethod[m] || 0), 0));
+  }, [openMovements, activeCutMethods]);
+  const totalExpectedOpen = round2(activeCutMethods.reduce((s, m) => s + (expectedByMethod[m] || 0), 0));
   const initialCashOpen = round2(
     openMovements.filter((m) => m.category === 'inicio').reduce((s, m) => s + m.amount, 0)
   );
 
   const handlePrintCorteX = () => {
-    const rowsHtml = CUT_METHODS.map(
+    const rowsHtml = activeCutMethods.map(
       (m) => `<tr><td>${m}</td><td class="num">${formatMXN(expectedByMethod[m] || 0)}</td></tr>`
     ).join('');
     openPrintableDocument(
@@ -456,7 +469,7 @@ export function CashAndBankingModule({
 
   const openCutModal = () => {
     const init: Record<string, string> = {};
-    CUT_METHODS.forEach((m) => {
+    activeCutMethods.forEach((m) => {
       init[m] = isBlindCut ? '' : String(expectedByMethod[m] || 0);
     });
     setCutCounted(init);
@@ -466,7 +479,7 @@ export function CashAndBankingModule({
   };
 
   const handleConfirmCut = () => {
-    const lines: CashCutMethodLine[] = CUT_METHODS.map((m) => {
+    const lines: CashCutMethodLine[] = activeCutMethods.map((m) => {
       const exp = expectedByMethod[m] || 0;
       const cnt = Number(cutCounted[m]) || 0;
       return { method: m, expected: exp, counted: cnt, difference: round2(cnt - exp) };
@@ -665,7 +678,7 @@ export function CashAndBankingModule({
                 <span>Total Esperado</span>
               </div>
               <div className="divide-y divide-carbon-100">
-                {CUT_METHODS.map((m) => (
+                {activeCutMethods.map((m) => (
                   <button
                     key={m}
                     type="button"
@@ -1498,7 +1511,7 @@ export function CashAndBankingModule({
       >
         <div className="space-y-4">
           <div className="divide-y divide-carbon-100 border border-carbon-200/70 rounded-xl">
-            {CUT_METHODS.map((m) => {
+            {activeCutMethods.map((m) => {
               const exp = expectedByMethod[m] || 0;
               const cnt = Number(cutCounted[m]) || 0;
               const diff = round2(cnt - exp);

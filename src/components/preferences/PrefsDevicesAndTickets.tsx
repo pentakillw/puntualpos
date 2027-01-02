@@ -62,28 +62,37 @@ export function DevicesPrefsView({ onNotify }: PrefSectionProps) {
   };
 
   const renderDeviceManagerBanner = (forWhat: string) => (
-    <div className="rounded-xl bg-amber-50/90 border border-amber-200 p-4 space-y-3">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-start gap-2.5 text-xs text-carbon-800">
-          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-          <p>
-            Para {forWhat} debes descargar e instalar el{' '}
-            <strong className="font-bold">Administrador de Dispositivos de PuntualPOS</strong>
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={handleInstallManager}
-          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 cursor-pointer"
-        >
-          <Download className="h-3.5 w-3.5" /> {devices.deviceManagerInstalled ? 'Reinstalar' : 'Descargar'}
-        </button>
+    <div className="space-y-2.5">
+      <div className="rounded-xl bg-emerald-50/80 border border-emerald-200 px-3.5 py-2.5 text-[11px] text-emerald-900 flex items-center gap-2">
+        <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+        <span>
+          <strong>Configuración local de esta estación (PC/Caja):</strong> los ajustes de impresora, cajón, lector,
+          báscula y terminal Clip se guardan únicamente en este equipo sin sobrescribir otras cajas.
+        </span>
       </div>
-      <p className="text-[11px] text-carbon-600 pl-6">
-        Una vez instalado, asegúrate de activar en Chrome la opción{' '}
-        <strong className="font-semibold">“Acceso a la red local”</strong> en el ícono de configuración del sitio y
-        refrescar la página.
-      </p>
+      <div className="rounded-xl bg-amber-50/90 border border-amber-200 p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-carbon-800">
+            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+            <p>
+              Para {forWhat} puedes imprimir directamente desde el navegador o usar el puente local ESC/POS{' '}
+              <strong className="font-bold">Administrador de Dispositivos de PuntualPOS</strong>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleInstallManager}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" /> {devices.deviceManagerInstalled ? 'Verificar puente' : 'Activar puente local'}
+          </button>
+        </div>
+        <p className="text-[11px] text-carbon-600 pl-6">
+          Una vez instalado, asegúrate de activar en Chrome la opción{' '}
+          <strong className="font-semibold">“Acceso a la red local”</strong> en el ícono de configuración del sitio y
+          refrescar la página.
+        </p>
+      </div>
     </div>
   );
 

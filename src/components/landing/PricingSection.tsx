@@ -1,57 +1,10 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check } from 'lucide-react';
+import { PUNTUAL_PLANS } from '../../data/plansCatalog';
 
-const plans = [
-  {
-    name: 'Emprendedor',
-    desc: 'Para tiendas o cafeterías que inician con una caja y buscan orden desde el primer día.',
-    monthly: 549,
-    annual: 449,
-    featured: false,
-    cta: 'Empezar gratis',
-    features: [
-      '1 sucursal y 1 caja activa',
-      'Hasta 2 usuarios incluidos',
-      'Punto de venta con modo sin internet',
-      'Control de inventario y alertas básicas',
-      'Tickets por WhatsApp e impresión térmica',
-      'Soporte por chat en español',
-    ],
-  },
-  {
-    name: 'Negocio Pro',
-    desc: 'Para comercios y restaurantes en crecimiento con facturación, mesas y tienda web.',
-    monthly: 990,
-    annual: 790,
-    featured: true,
-    cta: 'Probar Pro 14 días gratis',
-    features: [
-      '1 sucursal y hasta 3 cajas simultáneas',
-      'Usuarios ilimitados con roles y permisos',
-      'Facturación CFDI 4.0 con timbres ilimitados',
-      'Portal de autofactura QR para clientes',
-      'Modo Gastronomía (Mesas + KDS) o Tienda Web',
-      'Cortes de caja ciegos y reportes de utilidad',
-    ],
-  },
-  {
-    name: 'Multi-Sucursal',
-    desc: 'Operación centralizada para cadenas, almacenes y grupos restauranteros.',
-    monthly: 1890,
-    annual: 1490,
-    featured: false,
-    cta: 'Comenzar prueba',
-    features: [
-      'Hasta 5 sucursales (expandible)',
-      'Traspasos y stock consolidado en tiempo real',
-      'Listas de precios por sucursal y mayoreo',
-      'Lotes, caducidades, recetas y órdenes de compra',
-      'API y exportación contable avanzada',
-      'Acompañamiento dedicado en migración',
-    ],
-  },
-];
+// Mostrar los 3 planes principales de crecimiento en el Landing (consistentes con /precios y Mi Suscripción)
+const plans = PUNTUAL_PLANS.filter((p) => p.id !== 'esencial');
 
 export function PricingSection() {
   const [annual, setAnnual] = useState(true);

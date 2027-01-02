@@ -14,10 +14,11 @@ import { OnlineCatalogModule } from '../components/catalog/OnlineCatalogModule';
 import { PreferencesModule, type PreferencesTabId } from '../components/preferences/PreferencesModule';
 import { TenantSupportModule } from '../components/support/TenantSupportModule';
 import { useAuth } from '../data/authStore';
+import { queueOrgConfigPatch } from '../lib/supabaseSync';
 
 export default function DashboardAppPage() {
   const navigate = useNavigate();
-  const { organizationId } = useAuth();
+  const { organizationId, organization } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialSecParam = searchParams.get('section') || 'inicio';
   const initialSaleIdParam = searchParams.get('saleId') || undefined;
@@ -34,13 +35,19 @@ export default function DashboardAppPage() {
   const loadedTasksKeyRef = useRef<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  const remoteSetupTasks = (
+    (organization as Record<string, any> | null)?.general_config as Record<string, any> | undefined
+  )?.setupTasks as Record<string, boolean> | undefined;
+
   useEffect(() => {
     loadedTasksKeyRef.current = null;
     try {
       const saved = localStorage.getItem(tasksKey);
-      if (saved) {
-        const map = JSON.parse(saved) as Record<string, boolean>;
-        setTasks(initialTasks.map((t) => ({ ...t, done: map[t.id] ?? false })));
+      const localMap = saved ? (JSON.parse(saved) as Record<string, boolean>) : {};
+      // Priorizar checklist sincronizado en Supabase (BD) y mezclar con caché local
+      const mergedMap: Record<string, boolean> = { ...localMap, ...(remoteSetupTasks || {}) };
+      if (Object.keys(mergedMap).length > 0) {
+        setTasks(initialTasks.map((t) => ({ ...t, done: Boolean(mergedMap[t.id]) })));
       } else {
         setTasks(initialTasks);
       }
@@ -48,7 +55,7 @@ export default function DashboardAppPage() {
       setTasks(initialTasks);
     }
     loadedTasksKeyRef.current = tasksKey;
-  }, [tasksKey]);
+  }, [tasksKey, remoteSetupTasks]);
 
   useEffect(() => {
     if (loadedTasksKeyRef.current !== tasksKey) return;
@@ -57,11 +64,22 @@ export default function DashboardAppPage() {
       tasks.forEach((t) => {
         map[t.id] = t.done;
       });
-      localStorage.setItem(tasksKey, JSON.stringify(map));
+      const serialized = JSON.stringify(map);
+      const prevLocal = localStorage.getItem(tasksKey);
+      localStorage.setItem(tasksKey, serialized);
+      // Persistir en Supabase (organizations.general_config.setupTasks) solo cuando cambió
+      if (organizationId && prevLocal !== serialized) {
+        void queueOrgConfigPatch(
+          organizationId,
+          'general_config',
+          { setupTasks: map },
+          'Checklist de configuración inicial'
+        );
+      }
     } catch {
       // ignore
     }
-  }, [tasks, tasksKey]);
+  }, [tasks, tasksKey, organizationId]);
 
   useEffect(() => {
     const sec = searchParams.get('section');

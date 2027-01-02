@@ -2682,6 +2682,8 @@ export async function rpcGetClientPortal(portalToken: string) {
   }
   return data as {
     found: boolean;
+    requiresAuth?: boolean;
+    hasPassword?: boolean;
     organization?: Record<string, any>;
     customer?: Record<string, any>;
     sales?: Record<string, any>[];
@@ -2689,21 +2691,137 @@ export async function rpcGetClientPortal(portalToken: string) {
   };
 }
 
+export async function rpcGetClientPortalMeta(portalToken: string) {
+  if (!supabase || !isUuid(portalToken)) return null;
+  const { data, error } = await supabase.rpc('rpc_get_client_portal_meta', { p_portal_token: portalToken });
+  if (error) {
+    // Fallback si la migración 20270103 aún no se ejecuta
+    if (error.message?.toLowerCase().includes('could not find the function')) {
+      return rpcGetClientPortal(portalToken);
+    }
+    console.error('[PuntualPOS] Error cargando metadatos del portal:', error);
+    return null;
+  }
+  return data as {
+    found: boolean;
+    requiresAuth?: boolean;
+    hasPassword?: boolean;
+    organization?: Record<string, any>;
+    customer?: Record<string, any>;
+  };
+}
+
+export async function rpcClientPortalSetupPassword(params: {
+  portalToken: string;
+  email: string;
+  passwordHash: string;
+  setupToken?: string;
+}): Promise<{ ok: boolean; error?: string; fallbackLocal?: boolean }> {
+  if (!supabase || !isUuid(params.portalToken)) return { ok: true, fallbackLocal: true };
+  const { data, error } = await supabase.rpc('rpc_client_portal_setup_password', {
+    p_portal_token: params.portalToken,
+    p_email: params.email.trim().toLowerCase(),
+    p_password_hash: params.passwordHash,
+    p_setup_token: params.setupToken || null,
+  });
+  if (error) {
+    if (error.message?.toLowerCase().includes('could not find the function')) {
+      return { ok: true, fallbackLocal: true };
+    }
+    return { ok: false, error: error.message };
+  }
+  return (data as { ok: boolean; error?: string }) ?? { ok: true };
+}
+
+export async function rpcClientPortalAuthenticate(params: {
+  portalToken: string;
+  email: string;
+  passwordHash: string;
+}): Promise<{
+  found?: boolean;
+  authenticated?: boolean;
+  needsSetup?: boolean;
+  error?: string;
+  fallbackLocal?: boolean;
+  organization?: Record<string, any>;
+  customer?: Record<string, any>;
+  sales?: Record<string, any>[];
+  quotes?: Record<string, any>[];
+}> {
+  if (!supabase || !isUuid(params.portalToken)) return { fallbackLocal: true };
+  const { data, error } = await supabase.rpc('rpc_client_portal_authenticate', {
+    p_portal_token: params.portalToken,
+    p_email: params.email.trim().toLowerCase(),
+    p_password_hash: params.passwordHash,
+  });
+  if (error) {
+    if (error.message?.toLowerCase().includes('could not find the function')) {
+      return { fallbackLocal: true };
+    }
+    return { authenticated: false, error: error.message };
+  }
+  return (data as Record<string, any>) ?? { authenticated: false };
+}
+
 export async function rpcNotifyPortalPayment(params: {
   portalToken: string;
   amount: number;
   proofFileName?: string;
+  proofUrl?: string;
   idempotencyKey: string;
-}): Promise<{ ok: boolean; appliedTotal?: number; error?: string }> {
+}): Promise<{ ok: boolean; appliedTotal?: number; status?: string; error?: string }> {
   if (!supabase || !isUuid(params.portalToken)) return { ok: false, error: 'Token inválido' };
   const { data, error } = await supabase.rpc('rpc_notify_portal_payment', {
     p_portal_token: params.portalToken,
     p_amount: params.amount,
     p_proof_file_name: params.proofFileName ?? null,
     p_idempotency_key: params.idempotencyKey,
+    p_proof_url: params.proofUrl ?? null,
   });
   if (error) return { ok: false, error: error.message };
-  return { ok: true, appliedTotal: Number(data?.appliedTotal) || params.amount };
+  return {
+    ok: true,
+    status: data?.status || 'pendiente_validacion',
+    appliedTotal: Number(data?.appliedTotal) || 0,
+  };
+}
+
+export async function rpcGetPublicSaleForInvoice(saleId: string): Promise<{
+  found: boolean;
+  organization?: Record<string, any>;
+  sale?: Record<string, any>;
+} | null> {
+  if (!supabase || !isUuid(saleId)) return null;
+  const { data, error } = await supabase.rpc('rpc_get_public_sale_for_invoice', { p_sale_id: saleId });
+  if (error) return null;
+  return data as { found: boolean; organization?: Record<string, any>; sale?: Record<string, any> };
+}
+
+export async function invokePortalSelfInvoice(params: {
+  saleId: string;
+  customer: {
+    firstName: string;
+    lastName?: string;
+    email: string;
+    phone?: string;
+    razonSocial: string;
+    rfc: string;
+    postalCode: string;
+    taxRegime: string;
+    cfdiUse: string;
+  };
+}): Promise<{ ok: boolean; uuid?: string; folio?: string; error?: string }> {
+  if (!supabase || !isUuid(params.saleId)) return { ok: false, error: 'Venta inválida.' };
+  const { data, error } = await supabase.functions.invoke('stamp-cfdi', {
+    body: {
+      action: 'portal_self_invoice',
+      saleId: params.saleId,
+      customer: params.customer,
+    },
+  });
+  if (error) return { ok: false, error: error.message };
+  if (!data?.ok) return { ok: false, error: data?.error || 'No se pudo timbrar la autofactura.' };
+  return { ok: true, uuid: data.uuid, folio: data.folio };
 }
 
 /* ------------------------------------------------------------------ */
@@ -3211,6 +3329,34 @@ export async function fetchMoreSalesPage(
   return { sales: mapped, hasMore };
 }
 
+export async function rpcGetOrgMembersSafe(orgId: string): Promise<{
+  data: Record<string, any>[] | null;
+  error: { message: string } | null;
+}> {
+  if (!supabase) return { data: null, error: null };
+  const { data, error } = await supabase.rpc('rpc_get_org_members_safe', { p_org_id: orgId });
+  if (!error && Array.isArray(data)) {
+    return { data: data as Record<string, any>[], error: null };
+  }
+  // Fallback sin pin_hash si la RPC aún no ha sido aplicada
+  const fallback = await supabase
+    .from('organization_members')
+    .select(
+      'id, user_id, role, permissions, is_seller, active, created_at, is_pin_master, max_discount_percent, assigned_branch_ids, assigned_register_ids, profiles(first_name, last_name, email, phone)'
+    )
+    .eq('organization_id', orgId)
+    .eq('active', true);
+  if (fallback.error && fallback.error.message?.toLowerCase().includes('column')) {
+    const legacy = await supabase
+      .from('organization_members')
+      .select('id, user_id, role, permissions, is_seller, active, created_at, profiles(first_name, last_name, email, phone)')
+      .eq('organization_id', orgId)
+      .eq('active', true);
+    return { data: (legacy.data as Record<string, any>[] | null) ?? null, error: legacy.error };
+  }
+  return { data: (fallback.data as Record<string, any>[] | null) ?? null, error: fallback.error };
+}
+
 export async function syncOrgMemberUpdate(
   orgId: string,
   userId: string,
@@ -3219,14 +3365,37 @@ export async function syncOrgMemberUpdate(
     permissions?: string[];
     isSeller?: boolean;
     active?: boolean;
+    assignedBranchIds?: string[];
+    assignedRegisterIds?: string[];
   }
 ): Promise<SyncResult> {
   if (!supabase || !isUuid(userId)) return { ok: true };
+
+  // 1. Intentar RPC segura con soporte completo de sucursales/cajas asignadas
+  const rpcRes = await supabase.rpc('rpc_update_org_member_access', {
+    p_org_id: orgId,
+    p_user_id: userId,
+    p_role: patch.role ?? null,
+    p_permissions: patch.permissions ?? null,
+    p_is_seller: patch.isSeller ?? null,
+    p_active: patch.active ?? null,
+    p_assigned_branch_ids: patch.assignedBranchIds ?? null,
+    p_assigned_register_ids: patch.assignedRegisterIds ?? null,
+  });
+  if (!rpcRes.error) return { ok: true };
+  if (!rpcRes.error.message?.toLowerCase().includes('could not find the function')) {
+    console.error('[PuntualPOS] Error en rpc_update_org_member_access:', rpcRes.error);
+    return { ok: false, error: rpcRes.error.message };
+  }
+
+  // 2. Fallback directo si la RPC aún no está desplegada
   const updatePayload: Record<string, unknown> = {};
   if (patch.role !== undefined) updatePayload.role = patch.role;
   if (patch.permissions !== undefined) updatePayload.permissions = patch.permissions;
   if (patch.isSeller !== undefined) updatePayload.is_seller = patch.isSeller;
   if (patch.active !== undefined) updatePayload.active = patch.active;
+  if (patch.assignedBranchIds !== undefined) updatePayload.assigned_branch_ids = patch.assignedBranchIds;
+  if (patch.assignedRegisterIds !== undefined) updatePayload.assigned_register_ids = patch.assignedRegisterIds;
 
   const { error } = await supabase
     .from('organization_members')

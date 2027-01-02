@@ -291,7 +291,7 @@ export interface MoneyMovement {
 }
 
 export interface CashCutMethodLine {
-  method: 'Efectivo' | 'Tarjeta de Crédito' | 'Tarjeta de Débito' | 'Transferencia';
+  method: string;
   expected: number;
   counted: number;
   difference: number;

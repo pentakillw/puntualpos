@@ -482,7 +482,7 @@ export const productsCatalog: Record<string, ProductPageConfig> = {
 
   gastronomia: {
     slug: 'gastronomia',
-    badge: 'PuntualPOS Gastronomía',
+    badge: 'PuntualPOS Gastronomía · Próximamente (Roadmap)',
     title: 'Salón, comandas, cocina KDS e insumos en un solo flujo sin papel',
     subtitle:
       'Diseñado para restaurantes, cafeterías, bares y comida rápida. Abre mesas, envía comandas con modificadores a cocina y descuenta ingredientes automáticamente.',

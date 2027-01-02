@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { isUuid, newUuid } from './supabaseSync';
+import { uploadToCloudinary, type AssetKind } from './cloudinaryStorage';
 
 const PUBLIC_BUCKET = 'public-assets';
 const PRIVATE_BUCKET = 'private-documents';
@@ -61,16 +62,17 @@ async function compressImageIfNeeded(file: File): Promise<{ blob: Blob; contentT
 }
 
 /**
- * Sube una imagen (logo de tienda o foto de producto) al bucket público aislado por organización.
- * Valida MIME (solo PNG/JPG/WebP), comprime imágenes pesadas y NO guarda Base64 en Postgres
- * cuando Supabase está activo (devuelve error explícito si falla Storage).
+ * Sube una imagen (foto de producto/categoría -> Cloudinary PuntualPOS_Catalog,
+ * logo/sistema/comprobante -> Cloudinary PuntualPOS_Public) con compresión WebP automática
+ * y fallback seguro a Supabase Storage / Data URL si Cloudinary aún no tiene preset/secret.
  */
 export async function uploadPublicAsset(
   orgId: string | null | undefined,
-  folder: 'products' | 'logos' | 'categories',
+  folder: AssetKind,
   file: File
 ): Promise<{ ok: boolean; url?: string; error?: string }> {
-  if (!ALLOWED_IMAGE_MIME_TYPES.has(file.type)) {
+  const isProofPdf = folder === 'proofs' && file.type === 'application/pdf';
+  if (!isProofPdf && !ALLOWED_IMAGE_MIME_TYPES.has(file.type)) {
     return { ok: false, error: 'Formato no permitido. Usa únicamente PNG, JPG o WebP.' };
   }
 
@@ -78,15 +80,29 @@ export async function uploadPublicAsset(
     return { ok: false, error: 'La imagen supera el límite de 5 MB.' };
   }
 
-  const { blob, contentType, ext } = await compressImageIfNeeded(file);
+  const { blob, contentType, ext } = isProofPdf
+    ? { blob: file as Blob, contentType: 'application/pdf', ext: 'pdf' }
+    : await compressImageIfNeeded(file);
 
-  // Solo en modo demo local (sin Supabase configurado) se permite Data URL en memoria
+  // 1. Subida prioritaria a Cloudinary (PuntualPOS_Catalog / PuntualPOS_Public)
+  const cloudRes = await uploadToCloudinary({
+    file: blob,
+    filename: `${sanitizeFilename(file.name.replace(/\.[^.]+$/, '')) || 'asset'}.${ext}`,
+    kind: folder,
+    orgId,
+  });
+  if (cloudRes.ok && cloudRes.url) {
+    return { ok: true, url: cloudRes.url };
+  }
+
+  // 2. Solo en modo demo local (sin Supabase configurado) se permite Data URL en memoria
   if (!supabase || !isUuid(orgId)) {
     const compressedFile = new File([blob], `asset.${ext}`, { type: contentType });
     const dataUrl = await readAsDataUrl(compressedFile);
     return { ok: true, url: dataUrl };
   }
 
+  // 3. Fallback a Supabase Storage si Cloudinary no está configurado o falló
   const path = `${orgId}/${folder}/${newUuid()}.${ext}`;
 
   const { error } = await supabase.storage.from(PUBLIC_BUCKET).upload(path, blob, {
@@ -99,7 +115,7 @@ export async function uploadPublicAsset(
     console.error('[PuntualPOS] Error subiendo imagen a Storage público:', error.message);
     return {
       ok: false,
-      error: `No se pudo subir la imagen a Supabase Storage (${error.message}). Verifica tu conexión y el bucket public-assets.`,
+      error: `No se pudo subir la imagen (${cloudRes.error || error.message}).`,
     };
   }
 

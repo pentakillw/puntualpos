@@ -8,6 +8,7 @@ import {
   newUuid,
   queueOrgConfigPatch,
   queueOrgPatch,
+  rpcGetOrgMembersSafe,
   rpcSetMemberPin,
   rpcVerifySecurityPin,
   syncBranchDelete,
@@ -401,6 +402,7 @@ export interface UserAccount {
   isSeller: boolean;
   assignedBranches: string[]; // vacío = Todas las Sucursales
   assignedRegisters?: string[]; // vacío o undefined = Todas las Cajas
+  hasPin?: boolean;
   pinHash?: string | null;
   isPinMaster?: boolean;
   maxDiscountPercent?: number | null;
@@ -1189,21 +1191,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
         supabase.from('price_lists').select('*').eq('organization_id', organizationId).order('is_default', { ascending: false }),
         supabase.from('sale_numbering_series').select('*').eq('organization_id', organizationId),
         supabase.from('standalone_sellers').select('*').eq('organization_id', organizationId),
-        supabase
-          .from('organization_members')
-          .select('id, user_id, role, permissions, is_seller, active, created_at, pin_hash, is_pin_master, max_discount_percent, assigned_branch_ids, assigned_register_ids, profiles(first_name, last_name, email, phone)')
-          .eq('organization_id', organizationId)
-          .eq('active', true)
-          .then(async (res) => {
-            if (res.error && res.error.message?.toLowerCase().includes('column')) {
-              return supabase!
-                .from('organization_members')
-                .select('id, user_id, role, permissions, is_seller, active, created_at, assigned_branch_ids, assigned_register_ids, profiles(first_name, last_name, email, phone)')
-                .eq('organization_id', organizationId)
-                .eq('active', true);
-            }
-            return res;
-          }),
+        rpcGetOrgMembersSafe(organizationId),
         supabase.from('product_prices').select('price_list_id, product_id, quantity_tiers').eq('organization_id', organizationId),
       ]);
       if (!active) return;
@@ -1251,7 +1239,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
                   ? (m.assigned_branch_ids.map((id: string) => brNameById.get(id)).filter(Boolean) as string[])
                   : [],
                 assignedRegisters: Array.isArray(m.assigned_register_ids) ? m.assigned_register_ids : [],
-                pinHash: m.pin_hash ?? null,
+                hasPin: Boolean(m.has_pin),
+                pinHash: null, // Nunca exponer pin_hash al navegador; verificación ocurre en servidor vía rpc_verify_security_pin
                 isPinMaster:
                   typeof m.is_pin_master === 'boolean'
                     ? m.is_pin_master
@@ -1560,7 +1549,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
         u.id === userId
           ? {
               ...u,
-              pinHash: nextHash,
+              hasPin: Boolean(nextHash),
+              pinHash: organizationId ? null : nextHash,
               isPinMaster: opts?.isPinMaster !== undefined ? opts.isPinMaster : u.isPinMaster,
               maxDiscountPercent:
                 opts?.maxDiscountPercent !== undefined ? opts.maxDiscountPercent : u.maxDiscountPercent,
@@ -1710,9 +1700,9 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   };
 
   const hasAnyMasterPinConfigured = state.users.some(
-    (u) => (u.isPinMaster || u.role === 'propietario') && Boolean(u.pinHash)
+    (u) => (u.isPinMaster || u.role === 'propietario') && Boolean(u.hasPin || u.pinHash)
   );
-  const hasActiveUserPinConfigured = Boolean(activeUser?.pinHash);
+  const hasActiveUserPinConfigured = Boolean(activeUser?.hasPin || activeUser?.pinHash);
 
   /* ---------------- General ---------------- */
   const updateGeneral = (patch: Partial<GeneralPreferences>) => {
@@ -1764,6 +1754,12 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   };
 
   const updateUser = (id: string, patch: Partial<UserAccount>) => {
+    let resolvedBranchIds: string[] | undefined;
+    if (patch.assignedBranches !== undefined) {
+      resolvedBranchIds = patch.assignedBranches
+        .map((name) => state.branches.find((b) => b.name === name)?.id)
+        .filter((bid): bid is string => Boolean(bid && isUuid(bid)));
+    }
     setState((prev) => ({
       ...prev,
       users: prev.users.map((u) => (u.id === id ? { ...u, ...patch } : u)),
@@ -1773,6 +1769,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
         role: patch.role,
         permissions: patch.permissions,
         isSeller: patch.isSeller,
+        assignedBranchIds: resolvedBranchIds,
+        assignedRegisterIds: patch.assignedRegisters,
       });
     }
   };
@@ -1819,11 +1817,37 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     if (organizationId) void syncStandaloneSellerDelete(organizationId, id);
   };
 
-  /* ---------------- Dispositivos & Clip ---------------- */
+  /* ---------------- Dispositivos & Clip (Local por estación PC/Caja) ---------------- */
+  const hardwareStorageKey = `puntual_local_hardware_v1_${organizationId || 'demo'}`;
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(hardwareStorageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        devices?: Partial<DevicesPreferences>;
+        clip?: Partial<ClipPreferences>;
+      };
+      if (parsed.devices || parsed.clip) {
+        setState((prev) => ({
+          ...prev,
+          devices: parsed.devices ? { ...prev.devices, ...parsed.devices } : prev.devices,
+          clip: parsed.clip ? { ...prev.clip, ...parsed.clip } : prev.clip,
+        }));
+      }
+    } catch {
+      // ignore corrupted local hardware config
+    }
+  }, [hardwareStorageKey]);
+
   const updateDevices = (patch: Partial<DevicesPreferences>) => {
     setState((prev) => {
       const next = { ...prev.devices, ...patch };
-      if (organizationId) void queueOrgConfigPatch(organizationId, 'devices_config', patch as Record<string, unknown>, 'Configuración de dispositivos');
+      try {
+        localStorage.setItem(hardwareStorageKey, JSON.stringify({ devices: next, clip: prev.clip }));
+      } catch {
+        // ignore storage quota
+      }
       return { ...prev, devices: next };
     });
   };
@@ -1831,7 +1855,11 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   const updateClip = (patch: Partial<ClipPreferences>) => {
     setState((prev) => {
       const next = { ...prev.clip, ...patch };
-      if (organizationId) void queueOrgConfigPatch(organizationId, 'clip_config', patch as Record<string, unknown>, 'Configuración de terminal Clip');
+      try {
+        localStorage.setItem(hardwareStorageKey, JSON.stringify({ devices: prev.devices, clip: next }));
+      } catch {
+        // ignore storage quota
+      }
       return { ...prev, clip: next };
     });
   };

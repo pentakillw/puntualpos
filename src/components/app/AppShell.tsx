@@ -331,7 +331,9 @@ export function AppShell({
       }
       if (e.key === 'F2') {
         e.preventDefault();
-        onOpenNewSale();
+        if (hasPermission('ventas.crear')) {
+          onOpenNewSale();
+        }
         return;
       }
       if (e.key === 'Escape') {
@@ -341,7 +343,7 @@ export function AppShell({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onOpenNewSale, contained]);
+  }, [onOpenNewSale, contained, hasPermission]);
 
   useEffect(() => {
     if (paletteOpen) {
@@ -861,18 +863,20 @@ export function AppShell({
           >
             <HelpCircle className="h-4 w-4" />
           </button>
-          <button
-            type="button"
-            onClick={() => onSelectSection('preferencias')}
-            className={`p-2 rounded-lg transition-colors cursor-pointer ${
-              activeSection === 'preferencias' || activeSection.startsWith('preferencias:') || activeSection === 'sucursales'
-                ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/30'
-                : 'text-carbon-400 hover:text-white hover:bg-white/[0.05]'
-            }`}
-            title="Preferencias"
-          >
-            <Settings className="h-4 w-4" />
-          </button>
+          {activeUser?.role !== 'limitado' && (
+            <button
+              type="button"
+              onClick={() => onSelectSection('preferencias')}
+              className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                activeSection === 'preferencias' || activeSection.startsWith('preferencias:') || activeSection === 'sucursales'
+                  ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/30'
+                  : 'text-carbon-400 hover:text-white hover:bg-white/[0.05]'
+              }`}
+              title="Preferencias"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         {!isMobile && (
@@ -1067,15 +1071,17 @@ export function AppShell({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={onOpenNewSale}
-              className="group inline-flex items-center gap-2 pl-3 pr-1.5 py-1.5 rounded-full bg-carbon-950 hover:bg-carbon-800 text-white text-xs font-bold ring-1 ring-white/10 shadow-[0_6px_16px_-6px_rgba(11,11,12,0.6),inset_0_1px_0_rgba(255,255,255,0.08)] transition-colors cursor-pointer"
-            >
-              <Zap className="h-3.5 w-3.5 text-emerald-400 group-hover:text-emerald-300" />
-              Cobrar
-              <kbd className="text-[10px] font-mono bg-white/10 px-1.5 py-0.5 rounded-full text-carbon-200">F2</kbd>
-            </button>
+            {hasPermission('ventas.crear') && (
+              <button
+                type="button"
+                onClick={onOpenNewSale}
+                className="group inline-flex items-center gap-2 pl-3 pr-1.5 py-1.5 rounded-full bg-carbon-950 hover:bg-carbon-800 text-white text-xs font-bold ring-1 ring-white/10 shadow-[0_6px_16px_-6px_rgba(11,11,12,0.6),inset_0_1px_0_rgba(255,255,255,0.08)] transition-colors cursor-pointer"
+              >
+                <Zap className="h-3.5 w-3.5 text-emerald-400 group-hover:text-emerald-300" />
+                Cobrar
+                <kbd className="text-[10px] font-mono bg-white/10 px-1.5 py-0.5 rounded-full text-carbon-200">F2</kbd>
+              </button>
+            )}
           </div>
         </header>
 

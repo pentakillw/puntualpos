@@ -114,6 +114,7 @@ export function CustomersModule({
     updateBankTransferInfo,
     walletConfig,
     updateWalletConfig,
+    paymentMethods,
   } = useBusiness();
 
   const [tab, setTab] = useState<CustomersTab>(initialTab);
@@ -822,10 +823,21 @@ export function CustomersModule({
                   onChange={(e) => setCollectMethod(e.target.value)}
                   className="w-full rounded-xl border border-carbon-200 bg-white px-3 py-2 text-xs font-semibold"
                 >
-                  <option value="Efectivo">Efectivo</option>
-                  <option value="Transferencia">Transferencia</option>
-                  <option value="Tarjeta de Débito">Tarjeta de Débito</option>
-                  <option value="Tarjeta de Crédito">Tarjeta de Crédito</option>
+                  {Array.from(
+                    new Set([
+                      'Efectivo',
+                      'Transferencia',
+                      'Tarjeta de Débito',
+                      'Tarjeta de Crédito',
+                      ...paymentMethods
+                        .filter((pm) => pm.enabled && !pm.name.toLowerCase().includes('a crédito'))
+                        .map((pm) => pm.name),
+                    ])
+                  ).map((mName) => (
+                    <option key={mName} value={mName}>
+                      {mName}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div className="p-3 rounded-xl bg-carbon-50 border border-carbon-200/70 text-xs flex items-center justify-between">
@@ -969,9 +981,9 @@ export function CustomersModule({
             <button
               type="button"
               onClick={() => {
-                const url = `${window.location.origin}/portal/${customers[0]?.id || 'cust-1'}`;
+                const url = `${window.location.origin}/portal`;
                 navigator.clipboard?.writeText(url);
-                onNotify('Enlace del Portal de Clientes copiado al portapapeles.');
+                onNotify('Enlace general del Portal de Clientes copiado al portapapeles.');
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 cursor-pointer"
             >
